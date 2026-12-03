@@ -43,6 +43,7 @@ export type BillingSettings = {
     sizes: string[]
     categories: string[]
   }
+  updatedAt?: string
 }
 
 export type CatalogItem = {
@@ -66,6 +67,7 @@ export type CatalogItem = {
   discountType: "none" | "percent" | "fixed"
   discountValue: number
   active: boolean
+  updatedAt?: string
 }
 
 export type CartLine = {
@@ -132,6 +134,9 @@ export type BillingInvoiceSummary = {
   pointsAwarded: number
   pointsReversed: number
   createdAt: string
+  occurredAt?: string
+  provisionalReference?: string
+  syncStatus?: "synced" | "pending" | "syncing" | "conflict" | "failed"
 }
 
 export type BillingInvoice = BillingInvoiceSummary & {

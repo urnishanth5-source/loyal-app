@@ -1,4 +1,5 @@
 import {
+  type BillingOperation,
   ChangeEvent,
   FormEvent,
   useEffect,
@@ -8,7 +9,7 @@ import {
 } from "react"
 import { BrowserMultiFormatReader } from "@zxing/browser"
 import JsBarcode from "jsbarcode"
-import { apiRequest } from "./supabase"
+import { apiRequest, supabase } from "./supabase"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   calculateBillingTotals,
@@ -37,6 +38,19 @@ import type {
   CatalogItem,
   GstRateBps,
 } from "./billing/types"
+import {
+  type BillingSnapshot,
+  type OfflineInvoice,
+  listBillingOperations,
+  mutateBillingSnapshot,
+  provisionalReference,
+  queueBillingOperations,
+  readBillingSnapshot,
+  retryBillingOperation,
+  syncBillingOperations,
+  useServerBillingOperation,
+  writeBillingSnapshot,
+} from "./billing/offline"
 
 type Merchant = { id: number; name: string }
 type View = "checkout" | "catalog" | "sales" | "report" | "settings"
@@ -676,6 +690,13 @@ export default function BillingWorkspace({
   )
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
+  const [ownerUserId, setOwnerUserId] = useState("")
+  const [online, setOnline] = useState(() => navigator.onLine)
+  const [offlineReady, setOfflineReady] = useState(false)
+  const [pendingSyncCount, setPendingSyncCount] = useState(0)
+  const [syncOperations, setSyncOperations] = useState<BillingOperation[]>([])
+  const [showSyncCenter, setShowSyncCenter] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const percentageDiscountPaise = useMemo(() => {
     const netBeforeCartDiscount = cart.reduce((sum, line) => {
       const gross = Math.max(0, Math.round(line.unitPricePaise * line.quantity))
@@ -904,12 +925,66 @@ export default function BillingWorkspace({
   const loadCatalog = async () => {
     const items = await fetchAllCatalogItems()
     setCatalog(items)
+    if (ownerUserId) {
+      const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+      snapshot.catalog = items
+      await writeBillingSnapshot(snapshot)
+    }
   }
   const loadInvoices = async () => {
     const result = await apiRequest<{ invoices: BillingInvoiceSummary[] }>(
       `/billing/invoices?businessId=${merchant.id}`,
     )
     setInvoices(result.invoices)
+  }
+  const applyCachedSnapshot = (snapshot: BillingSnapshot) => {
+    setOfflineReady(snapshot.ready)
+    if (snapshot.settings) {
+      const loaded = normalizeBillingSettings(snapshot.settings, settingsDraft)
+      setSettings(loaded)
+      setSettingsDraft(loaded)
+      setPlaceOfSupply((current) => current || loaded.stateCode)
+    }
+    setCatalog(snapshot.catalog.map((item) => normalizeCatalogItem(item)))
+    setCustomers(snapshot.customers)
+    setInvoices(
+      snapshot.invoices.map((invoice) => ({
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        status: invoice.status,
+        customerName: invoice.customerName,
+        customerPhone: invoice.customerPhone,
+        totalPaise: invoice.totalPaise,
+        pointsAwarded: invoice.pointsAwarded,
+        pointsReversed: invoice.pointsReversed,
+        createdAt: invoice.createdAt,
+        occurredAt: invoice.occurredAt,
+        provisionalReference: invoice.provisionalReference,
+        syncStatus: invoice.syncStatus,
+      })),
+    )
+  }
+
+  const refreshPendingCount = async (userId = ownerUserId) => {
+    if (!userId) return
+    const operations = await listBillingOperations(userId, merchant.id)
+    setPendingSyncCount(operations.length)
+    setSyncOperations(operations)
+  }
+
+  const syncLocalChanges = async (userId = ownerUserId) => {
+    if (!userId || !navigator.onLine || syncing) return
+    setSyncing(true)
+    try {
+      await syncBillingOperations(userId, merchant.id, () => {
+        refreshPendingCount(userId).catch(() => undefined)
+      })
+      const cached = await readBillingSnapshot(userId, merchant.id)
+      applyCachedSnapshot(cached)
+      await refreshPendingCount(userId)
+    } finally {
+      setSyncing(false)
+    }
   }
   const loadSoldReport = async (
     from = appliedSoldReportFrom,
@@ -946,31 +1021,186 @@ export default function BillingWorkspace({
     )
   }
   useEffect(() => {
-    Promise.all([
-      apiRequest<{ settings: BillingSettings | null }>(
-        `/billing/settings?businessId=${merchant.id}`,
-      ),
-      loadCatalog(),
-      loadInvoices(),
-    ])
-      .then(([result]) => {
+    let cancelled = false
+    const initialize = async () => {
+      const { data } = await supabase.auth.getSession()
+      const userId = data.session?.user.id ?? ""
+      if (!userId || cancelled) return
+      setOwnerUserId(userId)
+      const cached = await readBillingSnapshot(userId, merchant.id)
+      if (!cancelled && cached.ready) applyCachedSnapshot(cached)
+      try {
+        if (navigator.onLine)
+          await syncBillingOperations(userId, merchant.id, () => undefined)
+        const result = await apiRequest<{
+          settings: BillingSettings | null
+          catalog: CatalogItem[]
+          customers: BillingCustomer[]
+          invoices: Array<{
+            summary: BillingInvoiceSummary
+            invoice: any
+            items: any[]
+            payments: any[]
+          }>
+          syncedAt: string
+        }>(`/billing/offline-snapshot?businessId=${merchant.id}`)
+        if (cancelled) return
         const loadedSettings = result.settings
           ? normalizeBillingSettings(result.settings, settingsDraft)
           : null
-        setSettings(loadedSettings)
-        if (loadedSettings) {
-          setSettingsDraft(loadedSettings)
-          setPlaceOfSupply(loadedSettings.stateCode)
+        let snapshot: BillingSnapshot = {
+          ownerUserId: userId,
+          businessId: merchant.id,
+          settings: loadedSettings,
+          catalog: result.catalog.map((item) => normalizeCatalogItem(item)),
+          customers: result.customers,
+          invoices: result.invoices.map((entry) => ({
+            ...entry.summary,
+            businessId: merchant.id,
+            lines: entry.items.map(invoiceItemToCartLine),
+            payments: historicalInvoicePayments(entry),
+            cartDiscountPaise: Number(entry.invoice.cart_discount_paise ?? 0),
+            placeOfSupplyCode: String(entry.invoice.place_of_supply_code ?? ""),
+            sellerSnapshot:
+              entry.invoice.seller_snapshot ?? loadedSettings ?? settingsDraft,
+            customer: entry.invoice.customer_id
+              ? {
+                  id: String(entry.invoice.customer_id),
+                  name: String(entry.invoice.customer_name ?? ""),
+                  phone: String(entry.invoice.customer_phone ?? ""),
+                  maskedPhone: String(entry.invoice.customer_phone ?? ""),
+                  points: 0,
+                }
+              : null,
+            idempotencyKey: String(entry.invoice.idempotency_key ?? entry.summary.id),
+            syncStatus: "synced",
+          })),
+          ready: true,
+          lastSyncedAt: result.syncedAt,
         }
-      })
-      .catch((error) =>
-        setMessage(
-          error instanceof Error ? error.message : "Unable to load billing.",
-        ),
-      )
+        const remainingOperations = await listBillingOperations(userId, merchant.id)
+        if (remainingOperations.length > 0) {
+          const local = await readBillingSnapshot(userId, merchant.id)
+          remainingOperations.forEach((operation) => {
+            if (operation.type === "settings.upsert" && local.settings)
+              snapshot.settings = local.settings
+            if (operation.type.startsWith("catalog.")) {
+              const localItem = local.catalog.find(
+                (item) => item.id === operation.entityId,
+              )
+              if (localItem)
+                snapshot.catalog = [
+                  ...snapshot.catalog.filter((item) => item.id !== localItem.id),
+                  localItem,
+                ]
+            }
+            if (operation.type === "customer.create") {
+              const localCustomer = local.customers.find(
+                (item) => item.id === operation.entityId,
+              )
+              if (localCustomer)
+                snapshot.customers = [
+                  localCustomer,
+                  ...snapshot.customers.filter(
+                    (item) => item.id !== localCustomer.id,
+                  ),
+                ]
+            }
+            if (operation.type === "invoice.create") {
+              const localInvoice = local.invoices.find(
+                (invoice) => invoice.id === operation.entityId,
+              )
+              if (
+                localInvoice &&
+                !snapshot.invoices.some((invoice) => invoice.id === localInvoice.id)
+              )
+                snapshot.invoices.unshift(localInvoice)
+            }
+          })
+        }
+        await writeBillingSnapshot(snapshot)
+        applyCachedSnapshot(snapshot)
+        import("./billing/catalogExcel").catch(() => undefined)
+        navigator.storage?.persist?.().catch(() => false)
+      } catch (error) {
+        if (!cached.ready)
+          setMessage(
+            error instanceof Error
+              ? `${error.message} Connect once to prepare this device for offline billing.`
+              : "Connect once to prepare this device for offline billing.",
+          )
+      }
+      await refreshPendingCount(userId)
+    }
+    initialize().catch((error) =>
+      setMessage(error instanceof Error ? error.message : "Unable to load billing."),
+    )
+    return () => {
+      cancelled = true
+    }
   }, [merchant.id])
+
+  useEffect(() => {
+    const connectivityChanged = () => {
+      const nextOnline = navigator.onLine
+      setOnline(nextOnline)
+      if (nextOnline) syncLocalChanges().catch(() => undefined)
+    }
+    const resumeSync = () => {
+      if (document.visibilityState === "visible")
+        syncLocalChanges().catch(() => undefined)
+    }
+    window.addEventListener("online", connectivityChanged)
+    window.addEventListener("offline", connectivityChanged)
+    window.addEventListener("focus", connectivityChanged)
+    document.addEventListener("visibilitychange", resumeSync)
+    return () => {
+      window.removeEventListener("online", connectivityChanged)
+      window.removeEventListener("offline", connectivityChanged)
+      window.removeEventListener("focus", connectivityChanged)
+      document.removeEventListener("visibilitychange", resumeSync)
+    }
+  }, [ownerUserId])
   useEffect(() => {
     if (view !== "report" || reportView !== "sold") return
+    if (!online && ownerUserId) {
+      readBillingSnapshot(ownerUserId, merchant.id)
+        .then((snapshot) => {
+          const rows: SoldReportItem[] = []
+          snapshot.invoices.forEach((invoice) => {
+            const quote = calculateBillingTotals(
+              invoice.lines,
+              invoice.cartDiscountPaise,
+              invoice.sellerSnapshot.stateCode,
+              invoice.placeOfSupplyCode,
+            )
+            quote.lines.forEach((line) => {
+              const item = snapshot.catalog.find(
+                (candidate) => candidate.id === line.catalogItemId,
+              )
+              rows.push({
+                id: `${invoice.id}:${line.id}`,
+                catalogItemId: line.catalogItemId,
+                name: line.name,
+                hsnSac: line.hsnSac,
+                unit: line.unit,
+                quantity: line.quantity,
+                totalPaise: line.totalPaise,
+                brand: item?.brand ?? "",
+                design: item?.design ?? "",
+                size: item?.size ?? "",
+                category: item?.category ?? "",
+                sku: item?.sku ?? "",
+                barcode: item?.barcode ?? "",
+                customValues: item?.customValues ?? {},
+              })
+            })
+          })
+          setSoldReportItems(rows)
+        })
+        .catch(() => setMessage("Unable to read the offline sold-items report."))
+      return
+    }
     loadSoldReport().catch((error) =>
       setMessage(
         error instanceof Error
@@ -978,7 +1208,7 @@ export default function BillingWorkspace({
           : "Unable to load the sold items report.",
       ),
     )
-  }, [merchant.id, reportView, view])
+  }, [merchant.id, online, ownerUserId, reportView, view])
 
   const updateLine = (id: string, patch: Partial<CartLine>) =>
     setCart((items) =>
@@ -995,6 +1225,19 @@ export default function BillingWorkspace({
     setBusy(true)
     setMessage("")
     try {
+      if (!online && ownerUserId) {
+        const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+        const query = customerQuery.trim().toLowerCase()
+        const matches = snapshot.customers
+          .filter((item) =>
+            `${item.name} ${item.phone}`.toLowerCase().includes(query),
+          )
+          .slice(0, 30)
+        setCustomers(matches)
+        if (matches.length === 0)
+          setMessage("No matching customer is available in the offline cache.")
+        return
+      }
       const result = await apiRequest<{ customers: BillingCustomer[] }>(
         `/billing/customers?businessId=${merchant.id}&query=${encodeURIComponent(customerQuery)}`,
       )
@@ -1021,26 +1264,52 @@ export default function BillingWorkspace({
         ) ?? countryCallingCodes[0]
       const internationalPhone =
         `${country.dial} ${newCustomerLocalPhone}`.trim()
-      const result = await apiRequest<{ customer: BillingCustomer }>(
-        "/billing/customers",
+      if (!ownerUserId) throw new Error("Sign in online once before using offline billing.")
+      const localCustomer: BillingCustomer = {
+        id: crypto.randomUUID(),
+        name: newCustomerName.trim(),
+        phone: internationalPhone,
+        maskedPhone: internationalPhone,
+        points: 0,
+      }
+      await mutateBillingSnapshot(
+        ownerUserId,
+        merchant.id,
         {
-          method: "POST",
-          body: JSON.stringify({
+          type: "customer.create",
+          entityId: localCustomer.id,
+          payload: {
             businessId: merchant.id,
-            name: newCustomerName,
-            phone: internationalPhone,
-          }),
+            name: localCustomer.name,
+            phone: localCustomer.phone,
+            clientCustomerId: localCustomer.id,
+          },
         },
+        (snapshot) => ({
+          ...snapshot,
+          customers: [
+            localCustomer,
+            ...snapshot.customers.filter(
+              (item) => item.phone.replace(/\D/g, "") !== internationalPhone.replace(/\D/g, ""),
+            ),
+          ],
+        }),
       )
-      setCustomer(result.customer)
+      setCustomer(localCustomer)
       setCustomerSelectionSource("added")
       setCustomers([])
       setCustomerQuery("")
       setShowAddCustomer(false)
       setNewCustomerName("")
       setNewCustomerLocalPhone("")
-      setMessage(`${result.customer.name} added and selected for this bill.`)
-      await onDataChanged()
+      setCustomers((items) => [localCustomer, ...items])
+      setMessage(
+        online
+          ? `${localCustomer.name} added and selected for this bill.`
+          : `${localCustomer.name} saved on this device and will sync when online.`,
+      )
+      await refreshPendingCount()
+      if (online) await syncLocalChanges()
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to add customer.",
@@ -1058,46 +1327,34 @@ export default function BillingWorkspace({
       const barcodeLabel = normalizeBarcodeLabelSettings(
         settingsDraft.barcodeLabel,
       )
-      const result = await apiRequest<{ settings: BillingSettings }>(
-        "/billing/settings",
-        {
-          method: "PUT",
-          body: JSON.stringify({ ...settingsDraft, barcodeLabel }),
-        },
-      )
-      const responseOptions = result.settings.catalogOptions
-      const responseCustomOptions = result.settings.catalogCustomOptions ?? {}
-      const footerPersisted =
-        (result.settings.receiptFooter ?? "") ===
-        settingsDraft.receiptFooter.trim()
-      const barcodeSettingsPersisted =
-        JSON.stringify(result.settings.barcodeLabel) ===
-        JSON.stringify(barcodeLabel)
-      const optionsPersisted =
-        responseOptions &&
-        JSON.stringify(responseOptions.brands ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.brands) &&
-        JSON.stringify(responseOptions.designs ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.designs) &&
-        JSON.stringify(responseOptions.sizes ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.sizes) &&
-        JSON.stringify(responseOptions.categories ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.categories) &&
-        JSON.stringify(responseCustomOptions) ===
-          JSON.stringify(settingsDraft.catalogCustomOptions)
-      if (!optionsPersisted || !footerPersisted || !barcodeSettingsPersisted) {
-        throw new Error(
-          "Some billing settings were not saved by the server. Apply the latest Supabase migrations and redeploy the Edge Function, then save again.",
-        )
-      }
+      if (!ownerUserId) throw new Error("Sign in online once before using offline billing.")
       const savedSettings = normalizeBillingSettings(
-        result.settings,
         { ...settingsDraft, barcodeLabel },
+        settingsDraft,
+      )
+      await mutateBillingSnapshot(
+        ownerUserId,
+        merchant.id,
+        {
+          type: "settings.upsert",
+          entityId: String(merchant.id),
+          payload: {
+            ...savedSettings,
+            baseUpdatedAt: settings?.updatedAt,
+          },
+        },
+        (snapshot) => ({ ...snapshot, settings: savedSettings, ready: true }),
       )
       setSettings(savedSettings)
       setSettingsDraft(savedSettings)
       setPlaceOfSupply(savedSettings.stateCode)
-      setMessage("Billing settings saved.")
+      setMessage(
+        online
+          ? "Billing settings saved."
+          : "Billing settings saved on this device and queued for sync.",
+      )
+      await refreshPendingCount()
+      if (online) await syncLocalChanges()
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to save settings.",
@@ -1198,26 +1455,46 @@ export default function BillingWorkspace({
     setBusy(true)
     setMessage("")
     try {
-      const path = catalogDraft.id
-        ? `/billing/catalog/${catalogDraft.id}`
-        : "/billing/catalog"
-      const result = await apiRequest<{ item: CatalogItem }>(path, {
-        method: catalogDraft.id ? "PUT" : "POST",
-        body: JSON.stringify(catalogDraft),
+      if (!ownerUserId) throw new Error("Sign in online once before using offline billing.")
+      const existing = catalogDraft.id
+        ? catalog.find((item) => item.id === catalogDraft.id)
+        : undefined
+      const savedItem = normalizeCatalogItem({
+        ...catalogDraft,
+        id: catalogDraft.id || crypto.randomUUID(),
       })
-      const savedItem = normalizeCatalogItem(result.item)
-      const discountPersisted =
-        savedItem.discountType === catalogDraft.discountType &&
-        Math.abs(savedItem.discountValue - catalogDraft.discountValue) < 0.01
-      if (!discountPersisted) {
-        throw new Error(
-          "The automatic discount was not saved by the server. Apply migration 20260318000000_catalog_automatic_discounts.sql and redeploy the Supabase Edge Function, then save the item again.",
-        )
-      }
+      await mutateBillingSnapshot(
+        ownerUserId,
+        merchant.id,
+        {
+          type: existing ? "catalog.update" : "catalog.create",
+          entityId: savedItem.id,
+          payload: {
+            ...savedItem,
+            baseUpdatedAt: existing?.updatedAt,
+          },
+        },
+        (snapshot) => ({
+          ...snapshot,
+          catalog: [
+            ...snapshot.catalog.filter((item) => item.id !== savedItem.id),
+            savedItem,
+          ],
+        }),
+      )
+      setCatalog((items) => [
+        ...items.filter((item) => item.id !== savedItem.id),
+        savedItem,
+      ])
       setCatalogDraft(emptyCatalogItem(merchant.id))
       setShowCatalogEditor(false)
-      await loadCatalog()
-      setMessage("Catalog item saved.")
+      setMessage(
+        online
+          ? "Catalog item saved."
+          : "Catalog item saved on this device and queued for sync.",
+      )
+      await refreshPendingCount()
+      if (online) await syncLocalChanges()
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to save item.",
@@ -1238,7 +1515,7 @@ export default function BillingWorkspace({
     setCatalogExporting(true)
     setMessage("")
     try {
-      const items = await fetchAllCatalogItems()
+      const items = online ? await fetchAllCatalogItems() : catalog
       const { downloadCatalogExport } = await import("./billing/catalogExcel")
       await downloadCatalogExport(items, settingsDraft.catalogCustomFields)
       setCatalog(items)
@@ -1260,7 +1537,7 @@ export default function BillingWorkspace({
     setCatalogExporting(true)
     setMessage("")
     try {
-      const items = await fetchAllCatalogItems()
+      const items = online ? await fetchAllCatalogItems() : catalog
       const { downloadCatalogEditWorkbook } = await import(
         "./billing/catalogExcel"
       )
@@ -1328,6 +1605,55 @@ export default function BillingWorkspace({
     setBusy(true)
     setMessage("")
     try {
+      if (!ownerUserId)
+        throw new Error("Sign in online once before using offline billing.")
+      if (!online && catalogImportRows.length > 0) {
+        const prepared = catalogImportRows.map((row) => {
+          const existing = row.itemId
+            ? catalog.find((item) => item.id === row.itemId)
+            : undefined
+          const item = normalizeCatalogItem({
+            ...row.item,
+            id: row.itemId || crypto.randomUUID(),
+            businessId: merchant.id,
+            name: row.item.name,
+          })
+          return { item, existing }
+        })
+        await queueBillingOperations(
+          ownerUserId,
+          merchant.id,
+          prepared.map(({ item, existing }) => ({
+            type: existing ? "catalog.update" : "catalog.create",
+            entityId: item.id,
+            payload: { ...item, baseUpdatedAt: existing?.updatedAt },
+          })),
+          (snapshot) => ({
+            ...snapshot,
+            catalog: [
+              ...snapshot.catalog.filter(
+                (item) =>
+                  !prepared.some((preparedItem) => preparedItem.item.id === item.id),
+              ),
+              ...prepared.map(({ item }) => item),
+            ],
+          }),
+        )
+        setCatalog((items) => [
+          ...items.filter(
+            (item) =>
+              !prepared.some((preparedItem) => preparedItem.item.id === item.id),
+          ),
+          ...prepared.map(({ item }) => item),
+        ])
+        const count = prepared.length
+        cancelCatalogImport()
+        await refreshPendingCount()
+        setMessage(
+          `${count} product${count === 1 ? "" : "s"} saved offline and queued for sync.`,
+        )
+        return
+      }
       let importedCount = 0
       let serverErrors: CatalogImportError[] = []
       let optionSyncWarning = ""
@@ -1407,6 +1733,10 @@ export default function BillingWorkspace({
 
   const deleteEntireCatalog = async (event: FormEvent) => {
     event.preventDefault()
+    if (!online) {
+      setMessage("Deleting the catalog requires an internet connection.")
+      return
+    }
     if (!catalogDeletePin) {
       setMessage("Enter the stock-list deletion password.")
       return
@@ -1732,29 +2062,93 @@ export default function BillingWorkspace({
     setBusy(true)
     setMessage("")
     try {
-      const result = await apiRequest<{
-        invoice: BillingInvoiceSummary
-        pointsAwarded: number
-      }>("/billing/invoices", {
-        method: "POST",
-        body: JSON.stringify({
+      if (!ownerUserId) throw new Error("Sign in online once before using offline billing.")
+      const invoiceId = crypto.randomUUID()
+      const idempotencyKey = crypto.randomUUID()
+      const occurredAt = new Date().toISOString()
+      const provisional = provisionalReference()
+      const localInvoice: OfflineInvoice = {
+        id: invoiceId,
+        invoiceNumber: provisional,
+        provisionalReference: provisional,
+        status: "paid",
+        customerName: customer?.name,
+        customerPhone: customer?.phone,
+        totalPaise: totals.totalPaise,
+        pointsAwarded: 0,
+        pointsReversed: 0,
+        createdAt: occurredAt,
+        occurredAt,
+        syncStatus: "pending",
+        businessId: merchant.id,
+        lines: cart,
+        payments,
+        cartDiscountPaise: combinedCartDiscountPaise,
+        placeOfSupplyCode: placeOfSupply || settings.stateCode,
+        sellerSnapshot: settings,
+        customer,
+        idempotencyKey,
+      }
+      const invoicePayload = {
           businessId: merchant.id,
+          invoiceId,
           lines: cart,
           cartDiscountPaise: combinedCartDiscountPaise,
           placeOfSupplyCode: placeOfSupply || settings.stateCode,
           customer,
           payments,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey,
+          occurredAt,
+        }
+      await mutateBillingSnapshot(
+        ownerUserId,
+        merchant.id,
+        {
+          type: "invoice.create",
+          entityId: invoiceId,
+          payload: invoicePayload,
+        },
+        (snapshot) => ({
+          ...snapshot,
+          invoices: [localInvoice, ...snapshot.invoices],
+          catalog: snapshot.catalog.map((item) => {
+            if (item.stockQuantity == null || item.itemType !== "product") return item
+            const sold = cart
+              .filter((line) => line.catalogItemId === item.id)
+              .reduce((sum, line) => sum + line.quantity, 0)
+            return sold ? { ...item, stockQuantity: item.stockQuantity - sold } : item
+          }),
         }),
-      })
-      setLastInvoice(result.invoice)
-      setMessage(
-        `${result.invoice.invoiceNumber} created. ${result.pointsAwarded} loyalty points awarded.`,
       )
-      await Promise.all([loadInvoices(), loadCatalog(), onDataChanged()])
-      loadSoldReport().catch(() => {
-        // The completed invoice remains valid if reporting is temporarily unavailable.
-      })
+      setCatalog((items) =>
+        items.map((item) => {
+          if (item.stockQuantity == null || item.itemType !== "product") return item
+          const sold = cart
+            .filter((line) => line.catalogItemId === item.id)
+            .reduce((sum, line) => sum + line.quantity, 0)
+          return sold ? { ...item, stockQuantity: item.stockQuantity - sold } : item
+        }),
+      )
+      setInvoices((items) => [localInvoice, ...items])
+      setLastInvoice(localInvoice)
+      setMessage(
+        online
+          ? `${provisional} saved and syncing for its official invoice number.`
+          : `${provisional} saved offline. It will receive an official invoice number after sync.`,
+      )
+      await refreshPendingCount()
+      if (online) {
+        await syncLocalChanges()
+        const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+        const syncedInvoice = snapshot.invoices.find((invoice) => invoice.id === invoiceId)
+        if (syncedInvoice?.syncStatus === "synced") {
+          setLastInvoice(syncedInvoice)
+          setMessage(
+            `${syncedInvoice.invoiceNumber} created. ${syncedInvoice.pointsAwarded} loyalty points awarded.`,
+          )
+          await onDataChanged()
+        }
+      }
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to finalize invoice.",
@@ -1780,6 +2174,55 @@ export default function BillingWorkspace({
   const openInvoice = async (id: string, edit = false) => {
     setBusy(true)
     try {
+      if (!online && ownerUserId) {
+        const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+        const cached = snapshot.invoices.find((invoice) => invoice.id === id)
+        if (!cached) throw new Error("This invoice is not available offline.")
+        const localSale = {
+          invoice: {
+            id: cached.id,
+            invoice_number: cached.invoiceNumber,
+            status: cached.status,
+            customer_name: cached.customerName,
+            customer_phone: cached.customerPhone,
+            total_paise: cached.totalPaise,
+            points_awarded: cached.pointsAwarded,
+            points_reversed: cached.pointsReversed,
+            created_at: cached.occurredAt ?? cached.createdAt,
+            occurred_at: cached.occurredAt,
+            cart_discount_paise: cached.cartDiscountPaise,
+            place_of_supply_code: cached.placeOfSupplyCode,
+            seller_snapshot: cached.sellerSnapshot,
+            refunded_paise: 0,
+          },
+          items: cached.lines.map((line, index) => ({
+            ...line,
+            id: line.id,
+            catalog_item_id: line.catalogItemId,
+            item_type: line.itemType,
+            hsn_sac: line.hsnSac,
+            unit_price_paise: line.unitPricePaise,
+            price_includes_tax: line.priceIncludesTax,
+            gst_rate_bps: line.gstRateBps,
+            line_discount_paise: line.lineDiscountPaise,
+            line_number: index + 1,
+          })),
+          payments: cached.payments.map((payment) => ({
+            id: payment.id,
+            payment_mode: payment.mode,
+            amount_paise: payment.amountPaise,
+            reference: payment.reference,
+          })),
+          creditNotes: [],
+        }
+        setSelectedSale(localSale)
+        setInvoiceEditLines(cached.lines)
+        setInvoiceEditDiscount(String(cached.cartDiscountPaise / 100 || ""))
+        setEditingInvoice(false)
+        if (edit)
+          setMessage("Editing finalized invoices requires an internet connection.")
+        return
+      }
       const result = await apiRequest<any>(
         `/billing/invoices/${id}?businessId=${merchant.id}`,
       )
@@ -1789,6 +2232,46 @@ export default function BillingWorkspace({
         String(Number(result.invoice.cart_discount_paise ?? 0) / 100 || ""),
       )
       setEditingInvoice(edit)
+      if (ownerUserId) {
+        const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+        const cachedInvoice: OfflineInvoice = {
+          id: String(result.invoice.id),
+          invoiceNumber: String(result.invoice.invoice_number),
+          status: result.invoice.status,
+          customerName: result.invoice.customer_name ?? undefined,
+          customerPhone: result.invoice.customer_phone ?? undefined,
+          totalPaise: Number(result.invoice.total_paise),
+          pointsAwarded: Number(result.invoice.points_awarded),
+          pointsReversed: Number(result.invoice.points_reversed),
+          createdAt: String(result.invoice.created_at),
+          occurredAt: String(
+            result.invoice.occurred_at ?? result.invoice.created_at,
+          ),
+          syncStatus: "synced",
+          businessId: merchant.id,
+          lines: result.items.map(invoiceItemToCartLine),
+          payments: historicalInvoicePayments(result),
+          cartDiscountPaise: Number(result.invoice.cart_discount_paise ?? 0),
+          placeOfSupplyCode: String(result.invoice.place_of_supply_code ?? ""),
+          sellerSnapshot:
+            result.invoice.seller_snapshot ?? settings ?? settingsDraft,
+          customer: result.invoice.customer_id
+            ? {
+                id: String(result.invoice.customer_id),
+                name: String(result.invoice.customer_name ?? ""),
+                phone: String(result.invoice.customer_phone ?? ""),
+                maskedPhone: String(result.invoice.customer_phone ?? ""),
+                points: 0,
+              }
+            : null,
+          idempotencyKey: String(result.invoice.idempotency_key ?? result.invoice.id),
+        }
+        snapshot.invoices = [
+          cachedInvoice,
+          ...snapshot.invoices.filter((invoice) => invoice.id !== id),
+        ]
+        await writeBillingSnapshot(snapshot)
+      }
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to load invoice.",
@@ -1816,6 +2299,10 @@ export default function BillingWorkspace({
   }
 
   const saveInvoiceEdits = async () => {
+    if (!online) {
+      setMessage("Editing a finalized invoice requires an internet connection.")
+      return
+    }
     if (!selectedSale?.invoice) return
     if (invoiceEditLines.length === 0) {
       setMessage("An invoice must contain at least one item.")
@@ -1851,6 +2338,10 @@ export default function BillingWorkspace({
   }
 
   const deleteInvoice = async (id: string, invoiceNumber: string) => {
+    if (!online) {
+      setMessage("Deleting an invoice requires an internet connection.")
+      return
+    }
     if (
       !window.confirm(
         `Delete ${invoiceNumber}? This will restore its product stock, reverse awarded points, and remove its amount from sales reports. This cannot be undone.`,
@@ -1865,6 +2356,13 @@ export default function BillingWorkspace({
         body: JSON.stringify({ businessId: merchant.id }),
       })
       if (lastInvoice?.id === id) setLastInvoice(null)
+      if (ownerUserId) {
+        const snapshot = await readBillingSnapshot(ownerUserId, merchant.id)
+        snapshot.invoices = snapshot.invoices.filter(
+          (invoice) => invoice.id !== id,
+        )
+        await writeBillingSnapshot(snapshot)
+      }
       setSelectedSale(null)
       setEditingInvoice(false)
       await Promise.all([
@@ -1886,6 +2384,10 @@ export default function BillingWorkspace({
   }
 
   const refundInvoice = async () => {
+    if (!online) {
+      setMessage("Refunds and credit notes require an internet connection.")
+      return
+    }
     if (!selectedSale?.invoice) return
     if (
       !window.confirm(
@@ -1951,6 +2453,7 @@ export default function BillingWorkspace({
         pointsAwarded: lastInvoice.pointsAwarded,
         pointsReversed: lastInvoice.pointsReversed,
         footerNote: settings.receiptFooter,
+        provisional: lastInvoice.syncStatus === "pending",
       },
       width,
     )
@@ -2006,6 +2509,30 @@ export default function BillingWorkspace({
           <strong>Billing & POS</strong>
           <span>{merchant.name}</span>
         </div>
+        <button
+          className={`billing-sync-status ${online ? "online" : "offline"}`}
+          onClick={() =>
+            pendingSyncCount > 0
+              ? setShowSyncCenter((current) => !current)
+              : syncLocalChanges()
+          }
+          disabled={syncing || (!online && pendingSyncCount === 0)}
+          title={
+            offlineReady
+              ? "This device is ready for offline billing"
+              : "Connect once to prepare offline billing"
+          }
+        >
+          {syncing
+            ? "Syncing…"
+            : !online
+              ? `Offline · ${pendingSyncCount} pending`
+              : pendingSyncCount > 0
+                ? `Sync ${pendingSyncCount} change${pendingSyncCount === 1 ? "" : "s"}`
+                : offlineReady
+                  ? "Online · synced"
+                  : "Online"}
+        </button>
         <nav>
           {([
             "checkout",
@@ -2025,6 +2552,78 @@ export default function BillingWorkspace({
         </nav>
       </header>
       <main className="billing-workspace-main">
+        {showSyncCenter && (
+          <section className="billing-sync-center">
+            <div className="billing-sync-center-head">
+              <div>
+                <b>Sync center</b>
+                <span>
+                  {syncOperations.length} change
+                  {syncOperations.length === 1 ? "" : "s"} stored on this device
+                </span>
+              </div>
+              <WorkspaceButton
+                secondary
+                disabled={!online || syncing}
+                onClick={() => syncLocalChanges()}
+              >
+                Sync now
+              </WorkspaceButton>
+            </div>
+            {syncOperations.length === 0 ? (
+              <p>Everything is synchronized.</p>
+            ) : (
+              syncOperations.map((operation) => (
+                <article key={operation.id} className="billing-sync-operation">
+                  <div>
+                    <b>{operation.type.replace(".", " ")}</b>
+                    <span>
+                      {operation.status}
+                      {operation.error ? ` · ${operation.error}` : ""}
+                    </span>
+                  </div>
+                  {(operation.status === "failed" ||
+                    operation.status === "conflict") && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await retryBillingOperation(operation.id)
+                          await refreshPendingCount()
+                          if (online) await syncLocalChanges()
+                        }}
+                      >
+                        Keep mine and retry
+                      </button>
+                      {operation.status === "conflict" &&
+                        operation.serverEntity && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await useServerBillingOperation(
+                                ownerUserId,
+                                merchant.id,
+                                operation,
+                              )
+                              applyCachedSnapshot(
+                                await readBillingSnapshot(
+                                  ownerUserId,
+                                  merchant.id,
+                                ),
+                              )
+                              await refreshPendingCount()
+                            }}
+                          >
+                            Use server version
+                          </button>
+                        )}
+                    </div>
+                  )}
+                </article>
+              ))
+            )}
+          </section>
+        )}
         {message && <div className="billing-message">{message}</div>}
         {view === "checkout" && (
           <>
@@ -2041,11 +2640,22 @@ export default function BillingWorkspace({
               </section>
             ) : lastInvoice ? (
               <section className="billing-success">
-                <span>Invoice completed</span>
-                <strong>{lastInvoice.invoiceNumber}</strong>
+                <span>
+                  {lastInvoice.syncStatus === "pending"
+                    ? "Offline provisional receipt"
+                    : "Invoice completed"}
+                </span>
+                <strong>
+                  {lastInvoice.provisionalReference &&
+                  lastInvoice.syncStatus !== "synced"
+                    ? lastInvoice.provisionalReference
+                    : lastInvoice.invoiceNumber}
+                </strong>
                 <b>{formatInr(lastInvoice.totalPaise)}</b>
                 <small>
-                  {lastInvoice.pointsAwarded} loyalty points awarded
+                  {lastInvoice.syncStatus === "pending"
+                    ? "Official GST invoice number and loyalty points are pending sync"
+                    : `${lastInvoice.pointsAwarded} loyalty points awarded`}
                 </small>
                 <div>
                   <WorkspaceButton onClick={() => printReceipt(80)}>

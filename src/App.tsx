@@ -7,8 +7,14 @@ import {
   useState,
 } from "react"
 import QRCode from "qrcode"
-import { apiRequest, supabase } from "./supabase"
+import { ApiRequestError, apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
+import {
+  clearAccountOfflineData,
+  readAccountShell,
+  readBillingSnapshot,
+  saveAccountShell,
+} from "./billing/offline"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -3664,6 +3670,7 @@ function BusinessDashboard({
   profile,
   onCustomerAdded,
   onCustomerChanged,
+  offlineMode = false,
 }: {
   onLogout: () => void
   onNotifications: () => void
@@ -3677,6 +3684,7 @@ function BusinessDashboard({
   profile?: Profile
   onCustomerAdded: (customer: Customer, businessId: number) => void
   onCustomerChanged: (customer: Customer, businessId: number) => void
+  offlineMode?: boolean
 }) {
   const safeProfile: Profile =
     profile && typeof profile.name === "string"
@@ -4039,6 +4047,42 @@ function BusinessDashboard({
       // The NFC panel continues polling and will retry reconciliation.
     }
   }
+
+  if (offlineMode)
+    return (
+      <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
+        <DashboardHeader
+          title={merchant.name}
+          subtitle="Business portal · offline"
+          onLogout={onLogout}
+          onSettings={() => undefined}
+          onNotifications={() => undefined}
+          unreadCount={0}
+          floating
+        />
+        <main className="dashboard-main">
+          <section className="billing-empty">
+            <div className="page-kicker">Offline mode</div>
+            <b>Billing is ready on this device</b>
+            <span>
+              Catalog, checkout, receipts, and queued changes remain available.
+              Loyalty, NFC, notifications, and account settings need internet.
+            </span>
+            <Button onClick={() => setShowBilling(true)}>
+              <Icon name="card" size={18} />
+              Open Billing / POS
+            </Button>
+          </section>
+        </main>
+        {showBilling && (
+          <BillingWorkspace
+            merchant={merchant}
+            onClose={() => setShowBilling(false)}
+            onDataChanged={async () => undefined}
+          />
+        )}
+      </div>
+    )
 
   return (
     <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
@@ -5750,6 +5794,7 @@ function PerklynApp() {
   })
   const [activeRole, setActiveRole] = useState<Role | null>(null)
   const [backendReady, setBackendReady] = useState(false)
+  const [offlineAccount, setOfflineAccount] = useState(false)
   const [loading, setLoading] = useState(true)
   const [passwordRecovery, setPasswordRecovery] = useState(
     () =>
@@ -5945,7 +5990,22 @@ function PerklynApp() {
     setClaims(result.state?.claims ?? [])
     setActivities(result.state?.activities ?? [])
     setCustomers(result.state?.customers ?? [])
+    const { data: sessionData } = await supabase.auth.getSession()
+    if (sessionData.session?.user.id && role === "business") {
+      await saveAccountShell({
+        ownerUserId: sessionData.session.user.id,
+        profile: {
+          role,
+          name: result.profile.name,
+          phone: result.profile.phone,
+          businessName: result.profile.businessName,
+        },
+        businesses: connectedBusinesses,
+        savedAt: new Date().toISOString(),
+      }).catch(() => undefined)
+    }
     setPortal(role)
+    setOfflineAccount(false)
     setBackendReady(true)
   }
 
@@ -5965,7 +6025,36 @@ function PerklynApp() {
           await loadAccount()
         } catch (error) {
           console.error("Unable to restore Perklyn session", error)
-          await supabase.auth.signOut()
+          const cached =
+            error instanceof ApiRequestError && error.network
+              ? await readAccountShell(data.session.user.id).catch(() => null)
+              : null
+          const billingCache =
+            cached?.businesses?.[0]?.id != null
+              ? await readBillingSnapshot(
+                  data.session.user.id,
+                  Number(cached.businesses[0].id),
+                ).catch(() => null)
+              : null
+          if (
+            cached?.profile?.role === "business" &&
+            cached.businesses.length > 0 &&
+            billingCache?.ready
+          ) {
+            setActiveRole("business")
+            setProfile({
+              name: cached.profile.name,
+              phone: cached.profile.phone,
+              isNew: false,
+            })
+            setBusinessList(cached.businesses)
+            setBusinessDirectory(cached.businesses)
+            setPortal("business")
+            setOfflineAccount(true)
+            setBackendReady(true)
+          } else {
+            await supabase.auth.signOut()
+          }
         }
       }
       setLoading(false)
@@ -6202,8 +6291,12 @@ function PerklynApp() {
   }
 
   const logout = async () => {
+    const { data } = await supabase.auth.getSession()
+    if (data.session?.user.id)
+      await clearAccountOfflineData(data.session.user.id).catch(() => undefined)
     await supabase.auth.signOut()
     setBackendReady(false)
+    setOfflineAccount(false)
     setActiveRole(null)
     setBusinessList([])
     setBusinessDirectory([])
@@ -6274,6 +6367,7 @@ function PerklynApp() {
           loadNotifications().catch(() => undefined)
         }}
         unreadCount={unreadCount}
+        offlineMode={offlineAccount}
       />
     ) : portal === "customer" && activeRole === "customer" ? (
       <CustomerDashboard

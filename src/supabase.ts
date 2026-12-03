@@ -43,6 +43,22 @@ const deviceId = () => {
   }
 };
 
+export class ApiRequestError extends Error {
+  status: number;
+  code: string;
+  network: boolean;
+  details: unknown;
+
+  constructor(message: string, options: { status?: number; code?: string; network?: boolean; details?: unknown } = {}) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = options.status ?? 0;
+    this.code = options.code ?? "";
+    this.network = options.network === true;
+    this.details = options.details;
+  }
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const { data } = await supabase.auth.getSession();
   let response: Response;
@@ -57,7 +73,10 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       },
     });
   } catch {
-    throw new Error("Unable to reach the deployed Perklyn server. Redeploy the Supabase Edge Function from Make Settings, then try again.");
+    throw new ApiRequestError("Unable to reach the deployed Perklyn server.", {
+      code: "NETWORK_UNAVAILABLE",
+      network: true,
+    });
   }
   const responseText = await response.text();
   const body = (() => {
@@ -73,6 +92,12 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   ) {
     throw new Error("The deployed Perklyn server is out of date. Redeploy the Supabase edge function from Make Settings, then try again.");
   }
-  if (!response.ok) throw new Error(body.error ?? "The server request failed.");
+  if (!response.ok) {
+    throw new ApiRequestError(body.error ?? "The server request failed.", {
+      status: response.status,
+      code: String(body.code ?? ""),
+      details: body,
+    });
+  }
   return body as T;
 }

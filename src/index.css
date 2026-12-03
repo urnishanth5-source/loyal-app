@@ -6430,6 +6430,68 @@ body::-webkit-scrollbar {
   font-size: .7rem;
 }
 
+.billing-sync-status {
+  border: 1px solid rgba(124, 42, 232, 0.22) !important;
+  border-radius: 999px !important;
+  background: rgba(124, 42, 232, 0.08) !important;
+  color: #5b13a5 !important;
+  font-size: 0.76rem !important;
+  font-weight: 800 !important;
+  white-space: nowrap;
+}
+
+.billing-sync-status.offline {
+  border-color: rgba(190, 80, 36, 0.25) !important;
+  background: rgba(255, 156, 92, 0.13) !important;
+  color: #9b431f !important;
+}
+
+.billing-sync-center {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid rgba(124, 42, 232, 0.16);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 12px 32px rgba(61, 22, 95, 0.08);
+}
+
+.billing-sync-center-head,
+.billing-sync-operation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.billing-sync-center-head > div,
+.billing-sync-operation > div:first-child {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.billing-sync-center span,
+.billing-sync-center p {
+  color: #75657e;
+  font-size: 0.82rem;
+}
+
+.billing-sync-operation {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid rgba(124, 42, 232, 0.12);
+}
+
+.billing-sync-operation button {
+  margin-left: 0.45rem;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.5rem 0.75rem;
+  background: #f0e6ff;
+  color: #5b13a5;
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
 .billing-workspace-header nav {
   display: flex;
   gap: .35rem;

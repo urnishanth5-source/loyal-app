@@ -1,4 +1,4 @@
-const CACHE_NAME = "perklyn-app-v3";
+const CACHE_NAME = "perklyn-app-v4";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
@@ -33,8 +33,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  const cachedAsset = ["script", "style", "font", "image"].includes(request.destination);
   event.respondWith(
-    fetch(request)
+    (cachedAsset ? caches.match(request).then((cached) => cached || fetch(request)) : fetch(request))
       .then((response) => {
         if (response.ok) {
           const copy = response.clone();
