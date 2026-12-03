@@ -2724,7 +2724,7 @@ app.get(`${prefix}/billing/offline-snapshot`, async (c) => {
         .from("billing_invoices")
         .select("*")
         .eq("business_id", businessId)
-        .order("occurred_at", { ascending: false })
+        .order("created_at", { ascending: false })
         .limit(100),
       kv.get(`state:${user.id}`),
     ])
@@ -2979,8 +2979,10 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       .eq("business_id", businessId)
       .select("*")
       .single()
-    if (occurredError) throw occurredError
-    const invoice = occurredInvoice ?? result.invoice
+    // The invoice transaction has already committed. Older deployments may not
+    // have the optional occurred_at migration yet, so never turn a valid sale
+    // into an apparent failure solely because chronology metadata was not saved.
+    const invoice = occurredError ? result.invoice : (occurredInvoice ?? result.invoice)
     if (membership && pointsAwarded > 0) {
       const customerLogin = await resolveCustomerUser(membership.phone)
       if (customerLogin)
@@ -3030,7 +3032,7 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
     .from("billing_invoices")
     .select("*")
     .eq("business_id", businessId)
-    .order("occurred_at", { ascending: false })
+    .order("created_at", { ascending: false })
   if (query)
     request = request.or(
       `invoice_number.ilike.%${query}%,customer_name.ilike.%${query}%,customer_phone.ilike.%${query}%`,
@@ -3068,12 +3070,12 @@ app.get(`${prefix}/billing/reports/sold`, async (c) => {
     .from("billing_invoices")
     .select("id")
     .eq("business_id", businessId)
-    .order("occurred_at", { ascending: false })
+    .order("created_at", { ascending: false })
     .limit(1000)
   if (fromDate)
-    invoiceRequest = invoiceRequest.gte("occurred_at", fromDate.toISOString())
+    invoiceRequest = invoiceRequest.gte("created_at", fromDate.toISOString())
   if (toDate)
-    invoiceRequest = invoiceRequest.lt("occurred_at", toDate.toISOString())
+    invoiceRequest = invoiceRequest.lt("created_at", toDate.toISOString())
   const { data: invoices, error: invoiceError } = await invoiceRequest
   if (invoiceError) throw invoiceError
   const invoiceIds = (invoices ?? []).map((invoice: any) => invoice.id)

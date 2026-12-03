@@ -1123,12 +1123,58 @@ export default function BillingWorkspace({
         import("./billing/catalogExcel").catch(() => undefined)
         navigator.storage?.persist?.().catch(() => false)
       } catch (error) {
-        if (!cached.ready)
-          setMessage(
-            error instanceof Error
-              ? `${error.message} Connect once to prepare this device for offline billing.`
-              : "Connect once to prepare this device for offline billing.",
-          )
+        if (!cached.ready && navigator.onLine) {
+          try {
+            const [settingsResult, catalogItems, customerResult, invoiceResult] =
+              await Promise.all([
+                apiRequest<{ settings: BillingSettings | null }>(
+                  `/billing/settings?businessId=${merchant.id}`,
+                ).catch(() => ({ settings: null })),
+                fetchAllCatalogItems().catch(() => [] as CatalogItem[]),
+                apiRequest<{ customers: BillingCustomer[] }>(
+                  `/billing/customers?businessId=${merchant.id}&query=`,
+                ).catch(() => ({ customers: [] })),
+                apiRequest<{ invoices: BillingInvoiceSummary[] }>(
+                  `/billing/invoices?businessId=${merchant.id}`,
+                ).catch(() => ({ invoices: [] })),
+              ])
+            const legacySettings = settingsResult.settings
+              ? normalizeBillingSettings(settingsResult.settings, settingsDraft)
+              : null
+            const legacySnapshot: BillingSnapshot = {
+              ownerUserId: userId,
+              businessId: merchant.id,
+              settings: legacySettings,
+              catalog: catalogItems,
+              customers: customerResult.customers,
+              invoices: invoiceResult.invoices.map((invoice) => ({
+                ...invoice,
+                businessId: merchant.id,
+                lines: [],
+                payments: [],
+                cartDiscountPaise: 0,
+                placeOfSupplyCode: legacySettings?.stateCode ?? "",
+                sellerSnapshot: legacySettings ?? settingsDraft,
+                idempotencyKey: invoice.id,
+                syncStatus: "synced",
+              })),
+              ready: true,
+              lastSyncedAt: new Date().toISOString(),
+            }
+            await writeBillingSnapshot(legacySnapshot)
+            applyCachedSnapshot(legacySnapshot)
+            setMessage(
+              "Billing loaded in compatibility mode. Apply the latest offline billing migration and redeploy the Edge Function to enable synchronization.",
+            )
+          } catch (fallbackError) {
+            setMessage(
+              fallbackError instanceof Error &&
+                fallbackError.message.includes("offline storage")
+                ? fallbackError.message
+                : "Billing server upgrade is incomplete. Apply the pending Supabase migrations and redeploy the Edge Function from Make Settings.",
+            )
+          }
+        }
       }
       await refreshPendingCount(userId)
     }
@@ -2499,6 +2545,10 @@ export default function BillingWorkspace({
     )
   }
 
+  const displayMessage = /^internal error\.?$/i.test(message.trim())
+    ? "Billing server upgrade is incomplete. Apply the pending Supabase migrations and redeploy the Edge Function from Make Settings."
+    : message
+
   return (
     <div className="billing-workspace">
       <header className="billing-workspace-header">
@@ -2624,7 +2674,9 @@ export default function BillingWorkspace({
             )}
           </section>
         )}
-        {message && <div className="billing-message">{message}</div>}
+        {displayMessage && (
+          <div className="billing-message">{displayMessage}</div>
+        )}
         {view === "checkout" && (
           <>
             {!settings ? (
