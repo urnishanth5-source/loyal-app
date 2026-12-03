@@ -824,6 +824,42 @@ app.get(`${prefix}/admin/customers`, async (c) => {
   return c.json({ customers })
 })
 
+app.put(`${prefix}/admin/customers/:id/password`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  if (!(await checkRateLimit("admin-api", session.tokenHash, 120, 60 * 1000)))
+    return c.json({ error: "Too many admin requests. Try again shortly." }, 429)
+  const customerId = cleanText(c.req.param("id"), 80)
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      customerId,
+    )
+  )
+    return c.json({ error: "Invalid customer ID." }, 400)
+  const { password = "" } = await c.req.json()
+  if (
+    typeof password !== "string" ||
+    password.length < 10 ||
+    password.length > 128
+  )
+    return c.json(
+      { error: "Password must contain between 10 and 128 characters." },
+      400,
+    )
+  const profile = await kv.get(`profile:${customerId}`)
+  if (!profile || profile.role !== "customer")
+    return c.json({ error: "Customer account was not found." }, 404)
+  const { error } = await adminClient().auth.admin.updateUserById(customerId, {
+    password,
+  })
+  if (error)
+    return c.json(
+      { error: error.message ?? "Unable to change the customer password." },
+      400,
+    )
+  return c.json({ updated: true })
+})
+
 app.put(`${prefix}/admin/businesses/:id/status`, async (c) => {
   const session = await authenticatedAdmin(c)
   if (!session) return c.json({ error: "Admin session expired." }, 401)

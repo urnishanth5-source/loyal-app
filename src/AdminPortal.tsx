@@ -58,6 +58,13 @@ export default function AdminPortal() {
     Boolean(sessionStorage.getItem(sessionKey)),
   )
   const [updatingId, setUpdatingId] = useState<number | null>(null)
+  const [passwordCustomerId, setPasswordCustomerId] = useState<string | null>(
+    null,
+  )
+  const [newCustomerPassword, setNewCustomerPassword] = useState("")
+  const [confirmCustomerPassword, setConfirmCustomerPassword] = useState("")
+  const [showCustomerPassword, setShowCustomerPassword] = useState(false)
+  const [changingPassword, setChangingPassword] = useState(false)
 
   const loadAdminData = async () => {
     setLoading(true)
@@ -116,6 +123,10 @@ export default function AdminPortal() {
     setAuthenticated(false)
     setBusinesses([])
     setCustomers([])
+    setPasswordCustomerId(null)
+    setNewCustomerPassword("")
+    setConfirmCustomerPassword("")
+    setShowCustomerPassword(false)
     setPhone("")
     setPassword("")
     setMessage("")
@@ -163,6 +174,50 @@ export default function AdminPortal() {
     } finally {
       setUpdatingId(null)
     }
+  }
+
+  const changeCustomerPassword = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!passwordCustomerId) return
+    if (newCustomerPassword.length < 10) {
+      setMessage("The new password must contain at least 10 characters.")
+      return
+    }
+    if (newCustomerPassword !== confirmCustomerPassword) {
+      setMessage("The new password and confirmation do not match.")
+      return
+    }
+    setChangingPassword(true)
+    setMessage("")
+    try {
+      await adminRequest(`/admin/customers/${passwordCustomerId}/password`, {
+        method: "PUT",
+        body: JSON.stringify({ password: newCustomerPassword }),
+      })
+      setMessage("The customer password was changed successfully.")
+      setPasswordCustomerId(null)
+      setNewCustomerPassword("")
+      setConfirmCustomerPassword("")
+      setShowCustomerPassword(false)
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to change the customer password.",
+      )
+    } finally {
+      setChangingPassword(false)
+    }
+  }
+
+  const toggleCustomerPasswordForm = (customerId: string) => {
+    setMessage("")
+    setNewCustomerPassword("")
+    setConfirmCustomerPassword("")
+    setShowCustomerPassword(false)
+    setPasswordCustomerId((current) =>
+      current === customerId ? null : customerId,
+    )
   }
 
   const filteredBusinesses = useMemo(() => {
@@ -413,6 +468,9 @@ export default function AdminPortal() {
                       ? `Last login ${new Date(customer.lastLoginAt).toLocaleString("en-IN")}`
                       : "No tracked login yet"}
                   </small>
+                  <small className="admin-customer-id">
+                    Customer ID: {customer.id}
+                  </small>
                 </div>
                 <div
                   className={`admin-inactive-days ${
@@ -424,6 +482,70 @@ export default function AdminPortal() {
                     {customer.inactiveDays === 1 ? "day" : "days"} since login
                   </span>
                 </div>
+                <button
+                  className="admin-password-button"
+                  type="button"
+                  onClick={() => toggleCustomerPasswordForm(customer.id)}
+                >
+                  {passwordCustomerId === customer.id
+                    ? "Cancel"
+                    : "Change password"}
+                </button>
+                {passwordCustomerId === customer.id && (
+                  <form
+                    className="admin-password-form"
+                    onSubmit={changeCustomerPassword}
+                  >
+                    <div>
+                      <b>Set a new customer password</b>
+                      <span>
+                        Current passwords are securely hashed and cannot be
+                        displayed.
+                      </span>
+                    </div>
+                    <label>
+                      New password
+                      <input
+                        required
+                        minLength={10}
+                        maxLength={128}
+                        type={showCustomerPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        value={newCustomerPassword}
+                        onChange={(event) =>
+                          setNewCustomerPassword(event.target.value)
+                        }
+                      />
+                    </label>
+                    <label>
+                      Confirm new password
+                      <input
+                        required
+                        minLength={10}
+                        maxLength={128}
+                        type={showCustomerPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        value={confirmCustomerPassword}
+                        onChange={(event) =>
+                          setConfirmCustomerPassword(event.target.value)
+                        }
+                      />
+                    </label>
+                    <label className="admin-show-password">
+                      <input
+                        type="checkbox"
+                        checked={showCustomerPassword}
+                        onChange={(event) =>
+                          setShowCustomerPassword(event.target.checked)
+                        }
+                      />
+                      Show the new password
+                    </label>
+                    <button disabled={changingPassword} type="submit">
+                      {changingPassword ? "Changing…" : "Save new password"}
+                    </button>
+                  </form>
+                )}
               </article>
             ))}
             {!loading && filteredCustomers.length === 0 && (

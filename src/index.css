@@ -2687,7 +2687,7 @@ button {
 
 .admin-customer-list article {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 1rem;
   padding: .9rem;
@@ -2737,6 +2737,71 @@ button {
 .admin-inactive-days.is-current {
   color: #c9ffe0;
   background: rgb(47 199 116 / 12%);
+}
+
+.admin-customer-id {
+  overflow-wrap: anywhere;
+  opacity: .72;
+}
+
+.admin-password-button,
+.admin-password-form > button {
+  min-height: 2.6rem;
+  padding: .6rem .8rem;
+  border: 1px solid rgb(255 139 203 / 25%);
+  border-radius: .7rem;
+  color: #ffd5eb;
+  background: rgb(255 79 163 / 10%);
+  font-size: .65rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.admin-password-form {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(12rem, 1fr) minmax(10rem, .7fr) minmax(10rem, .7fr) auto;
+  align-items: end;
+  gap: .8rem;
+  margin-top: .2rem;
+  padding: 1rem;
+  border: 1px solid rgb(255 139 203 / 18%);
+  border-radius: .8rem;
+  background: rgb(10 4 17 / 35%);
+}
+
+.admin-password-form > div,
+.admin-password-form > label:not(.admin-show-password) {
+  display: grid;
+  gap: .3rem;
+}
+
+.admin-password-form > div span,
+.admin-password-form > label {
+  color: rgb(239 220 252 / 58%);
+  font-size: .62rem;
+}
+
+.admin-password-form input[type="text"],
+.admin-password-form input[type="password"] {
+  min-height: 2.6rem;
+  padding: .6rem .7rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: .65rem;
+  outline: none;
+  color: white;
+  background: rgb(255 255 255 / 7%);
+}
+
+.admin-password-form input:focus {
+  border-color: rgb(255 119 196 / 65%);
+}
+
+.admin-show-password {
+  display: flex;
+  grid-column: 2 / 4;
+  align-items: center;
+  gap: .4rem;
 }
 
 .admin-business-list article {
@@ -2851,8 +2916,21 @@ button {
   }
 
   .admin-inactive-days {
+    grid-column: 1;
+    width: auto;
+  }
+
+  .admin-password-button {
+    grid-column: 2;
+  }
+
+  .admin-password-form {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .admin-password-form > div,
+  .admin-show-password {
     grid-column: 1 / -1;
-    width: 100%;
   }
 
   .admin-business-details {
@@ -2866,6 +2944,15 @@ button {
 }
 
 @media (max-width: 520px) {
+  .admin-password-form {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-password-form > label,
+  .admin-password-form > button {
+    grid-column: 1;
+  }
+
   .admin-login-card {
     padding: 1.4rem;
   }
