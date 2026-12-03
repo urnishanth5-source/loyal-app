@@ -6497,6 +6497,65 @@ body::-webkit-scrollbar {
   gap: .5rem;
 }
 
+.billing-delete-catalog-trigger,
+.billing-confirm-catalog-delete {
+  min-height: 2.8rem;
+  padding: .65rem 1rem;
+  border: 1px solid rgb(255 96 126 / 28%);
+  border-radius: .75rem;
+  color: #ffc2d0;
+  background: rgb(255 55 91 / 9%);
+  font-size: .68rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.billing-delete-catalog-trigger:hover,
+.billing-confirm-catalog-delete:hover {
+  border-color: rgb(255 96 126 / 48%);
+  background: rgb(255 55 91 / 15%);
+}
+
+.billing-delete-catalog-trigger:disabled,
+.billing-confirm-catalog-delete:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+
+.billing-delete-catalog-panel {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) minmax(12rem, .55fr) auto;
+  align-items: end;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid rgb(255 96 126 / 25%);
+  border-radius: 1rem;
+  background: rgb(255 55 91 / 7%);
+}
+
+.billing-delete-catalog-panel > div:first-child,
+.billing-delete-catalog-panel > label {
+  display: grid;
+  gap: .3rem;
+}
+
+.billing-delete-catalog-panel b {
+  color: #ffd7e0;
+}
+
+.billing-delete-catalog-panel span,
+.billing-delete-catalog-panel label {
+  color: rgb(255 220 230 / 62%);
+  font-size: .65rem;
+  line-height: 1.5;
+}
+
+.billing-delete-catalog-panel > div:last-child {
+  display: flex;
+  gap: .5rem;
+}
+
 .billing-excel-edit-menu {
   position: relative;
 }
@@ -8129,6 +8188,14 @@ body::-webkit-scrollbar {
 
   .billing-import-preview {
     grid-template-columns: 1fr;
+  }
+
+  .billing-delete-catalog-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .billing-delete-catalog-panel > div:last-child {
+    justify-content: flex-start;
   }
 
   .billing-barcode-settings-head {

@@ -595,6 +595,9 @@ export default function BillingWorkspace({
   const [catalogImportFileName, setCatalogImportFileName] = useState("")
   const [catalogImportProgress, setCatalogImportProgress] = useState("")
   const [catalogExporting, setCatalogExporting] = useState(false)
+  const [showDeleteCatalog, setShowDeleteCatalog] = useState(false)
+  const [catalogDeletePin, setCatalogDeletePin] = useState("")
+  const [catalogDeleting, setCatalogDeleting] = useState(false)
   const [catalogDraft, setCatalogDraft] = useState(() =>
     emptyCatalogItem(merchant.id),
   )
@@ -1399,6 +1402,52 @@ export default function BillingWorkspace({
     } finally {
       setCatalogImportProgress("")
       setBusy(false)
+    }
+  }
+
+  const deleteEntireCatalog = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!catalogDeletePin) {
+      setMessage("Enter the stock-list deletion password.")
+      return
+    }
+    if (
+      !window.confirm(
+        "Delete every catalog item? This cannot be undone. Invoices, customers, settings, and other business data will not be deleted.",
+      )
+    )
+      return
+    setCatalogDeleting(true)
+    setMessage("")
+    try {
+      const result = await apiRequest<{ deletedCount: number }>(
+        "/billing/catalog",
+        {
+          method: "DELETE",
+          body: JSON.stringify({
+            businessId: merchant.id,
+            pin: catalogDeletePin,
+          }),
+        },
+      )
+      setCatalog([])
+      setCart((lines) => lines.filter((line) => !line.catalogItemId))
+      setCatalogDraft(emptyCatalogItem(merchant.id))
+      setShowCatalogEditor(false)
+      cancelCatalogImport()
+      setCatalogDeletePin("")
+      setShowDeleteCatalog(false)
+      setMessage(
+        `${result.deletedCount} catalog item${result.deletedCount === 1 ? "" : "s"} deleted. No invoices, customers, settings, or other data were changed.`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to delete the stock list.",
+      )
+    } finally {
+      setCatalogDeleting(false)
     }
   }
 
@@ -2601,6 +2650,17 @@ export default function BillingWorkspace({
                       </button>
                     </div>
                   </details>
+                  <button
+                    className="billing-delete-catalog-trigger"
+                    type="button"
+                    disabled={catalog.length === 0 || catalogDeleting}
+                    onClick={() => {
+                      setCatalogDeletePin("")
+                      setShowDeleteCatalog((visible) => !visible)
+                    }}
+                  >
+                    Delete stock list
+                  </button>
                   <WorkspaceButton
                     onClick={() => {
                       cancelCatalogImport()
@@ -2630,6 +2690,58 @@ export default function BillingWorkspace({
                   />
                 </div>
               </div>
+              {showDeleteCatalog && (
+                <form
+                  className="billing-delete-catalog-panel"
+                  onSubmit={deleteEntireCatalog}
+                >
+                  <div>
+                    <b>Delete the entire catalog stock list</b>
+                    <span>
+                      This permanently deletes products and services only.
+                      Invoices, customers, billing settings, and all other
+                      business data stay unchanged.
+                    </span>
+                  </div>
+                  <label>
+                    Deletion password
+                    <input
+                      className="field"
+                      required
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={6}
+                      value={catalogDeletePin}
+                      onChange={(event) =>
+                        setCatalogDeletePin(
+                          event.target.value.replace(/\D/g, "").slice(0, 6),
+                        )
+                      }
+                      placeholder="Enter 6-digit password"
+                    />
+                  </label>
+                  <div>
+                    <WorkspaceButton
+                      secondary
+                      disabled={catalogDeleting}
+                      onClick={() => {
+                        setCatalogDeletePin("")
+                        setShowDeleteCatalog(false)
+                      }}
+                    >
+                      Cancel
+                    </WorkspaceButton>
+                    <button
+                      className="billing-confirm-catalog-delete"
+                      disabled={catalogDeleting || catalogDeletePin.length !== 6}
+                      type="submit"
+                    >
+                      {catalogDeleting ? "Deleting…" : "Delete all stock items"}
+                    </button>
+                  </div>
+                </form>
+              )}
               {catalogImportFileName && (
                 <section className="billing-import-preview">
                   <div>

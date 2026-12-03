@@ -2028,6 +2028,47 @@ app.get(`${prefix}/billing/catalog`, async (c) => {
   return c.json({ items: (data ?? []).map(catalogResponse) })
 })
 
+app.delete(`${prefix}/billing/catalog`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  if (!(await ownedBusiness(businessId, user.id)))
+    return c.json({ error: "You do not own this business." }, 403)
+  if (
+    !(await checkRateLimit(
+      "catalog-delete",
+      `${user.id}:${businessId}`,
+      5,
+      15 * 60 * 1000,
+    ))
+  )
+    return c.json(
+      { error: "Too many stock-list deletion attempts. Try again later." },
+      429,
+    )
+  const suppliedPinHash = await hashText(cleanText(body.pin, 32))
+  const expectedPinHash =
+    "0d0cc2f70a66eb5c6f054ad27da54fbfea2141fed08c7837ac34cc7f617cec3d"
+  if (!(await secureTextEqual(suppliedPinHash, expectedPinHash)))
+    return c.json(
+      { error: "The stock-list deletion password is incorrect." },
+      403,
+    )
+  const { data, error } = await adminClient()
+    .from("billing_catalog_items")
+    .delete()
+    .eq("business_id", businessId)
+    .eq("owner_user_id", user.id)
+    .select("id")
+  if (error)
+    return c.json(
+      { error: error.message ?? "Unable to delete the stock list." },
+      400,
+    )
+  return c.json({ deletedCount: data?.length ?? 0 })
+})
+
 const catalogRow = (
   body: any,
   userId: string,
