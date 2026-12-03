@@ -811,6 +811,7 @@ app.get(`${prefix}/admin/customers`, async (c) => {
         email: String(profile.email ?? ""),
         createdAt: createdAt || null,
         lastLoginAt: lastLoginAt || null,
+        authDeletedAt: profile.authDeletedAt ?? null,
         inactiveDays,
       }
     })
@@ -849,6 +850,8 @@ app.put(`${prefix}/admin/customers/:id/password`, async (c) => {
   const profile = await kv.get(`profile:${customerId}`)
   if (!profile || profile.role !== "customer")
     return c.json({ error: "Customer account was not found." }, 404)
+  if (profile.authDeletedAt)
+    return c.json({ error: "This customer sign-in has been removed." }, 409)
   const { error } = await adminClient().auth.admin.updateUserById(customerId, {
     password,
   })
@@ -858,6 +861,46 @@ app.put(`${prefix}/admin/customers/:id/password`, async (c) => {
       400,
     )
   return c.json({ updated: true })
+})
+
+app.delete(`${prefix}/admin/customers/:id/sign-in`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  if (!(await checkRateLimit("admin-api", session.tokenHash, 120, 60 * 1000)))
+    return c.json({ error: "Too many admin requests. Try again shortly." }, 429)
+  const customerId = cleanText(c.req.param("id"), 80)
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      customerId,
+    )
+  )
+    return c.json({ error: "Invalid customer ID." }, 400)
+  const profile = await kv.get(`profile:${customerId}`)
+  if (!profile || profile.role !== "customer")
+    return c.json({ error: "Customer account was not found." }, 404)
+  if (profile.authDeletedAt)
+    return c.json({ error: "This customer sign-in is already removed." }, 409)
+
+  const { error } = await adminClient().auth.admin.deleteUser(customerId, false)
+  if (error && !error.message?.toLowerCase().includes("not found"))
+    return c.json(
+      { error: error.message ?? "Unable to remove the customer sign-in." },
+      400,
+    )
+
+  const authDeletedAt = new Date().toISOString()
+  await kv.set(`profile:${customerId}`, {
+    ...profile,
+    authDeletedAt,
+    authDeletedBy: session.phone,
+  })
+  const normalizedPhone = normalizePhone(String(profile.phone ?? ""))
+  if (normalizedPhone) {
+    const loginKey = `login:customer:${normalizedPhone}`
+    const login = await kv.get(loginKey)
+    if (login?.userId === customerId) await kv.del(loginKey)
+  }
+  return c.json({ archived: true, authDeletedAt })
 })
 
 app.put(`${prefix}/admin/businesses/:id/status`, async (c) => {

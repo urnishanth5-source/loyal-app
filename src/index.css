@@ -2702,6 +2702,11 @@ button {
   background: rgb(255 255 255 / 7%);
 }
 
+.admin-customer-list article.is-archived {
+  border-color: rgb(255 255 255 / 7%);
+  background: rgb(255 255 255 / 3%);
+}
+
 .admin-customer-avatar {
   display: grid;
   width: 2.8rem;
@@ -2744,7 +2749,37 @@ button {
   opacity: .72;
 }
 
+.admin-auth-status {
+  width: fit-content;
+  margin-top: .2rem;
+  padding: .25rem .45rem;
+  border-radius: 999px;
+  color: #baf6d4 !important;
+  background: rgb(47 199 116 / 12%);
+  font-size: .56rem !important;
+  font-weight: 900;
+}
+
+.admin-auth-status.is-archived {
+  color: rgb(239 220 252 / 52%) !important;
+  background: rgb(255 255 255 / 7%);
+}
+
+.admin-customer-actions {
+  display: grid;
+  min-width: 8rem;
+  gap: .4rem;
+}
+
+.admin-customer-actions > span {
+  color: rgb(239 220 252 / 42%);
+  font-size: .6rem;
+  font-weight: 800;
+  text-align: center;
+}
+
 .admin-password-button,
+.admin-remove-signin-button,
 .admin-password-form > button {
   min-height: 2.6rem;
   padding: .6rem .8rem;
@@ -2755,6 +2790,17 @@ button {
   font-size: .65rem;
   font-weight: 900;
   cursor: pointer;
+}
+
+.admin-remove-signin-button {
+  border-color: rgb(255 100 130 / 25%);
+  color: #ffbdcd;
+  background: rgb(255 60 100 / 8%);
+}
+
+.admin-remove-signin-button:disabled {
+  cursor: wait;
+  opacity: .55;
 }
 
 .admin-password-form {
@@ -2920,7 +2966,7 @@ button {
     width: auto;
   }
 
-  .admin-password-button {
+  .admin-customer-actions {
     grid-column: 2;
   }
 

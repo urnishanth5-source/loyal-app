@@ -18,6 +18,7 @@ type AdminCustomer = {
   email: string
   createdAt?: string | null
   lastLoginAt?: string | null
+  authDeletedAt?: string | null
   inactiveDays: number
 }
 
@@ -65,6 +66,9 @@ export default function AdminPortal() {
   const [confirmCustomerPassword, setConfirmCustomerPassword] = useState("")
   const [showCustomerPassword, setShowCustomerPassword] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
+  const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(
+    null,
+  )
 
   const loadAdminData = async () => {
     setLoading(true)
@@ -127,6 +131,7 @@ export default function AdminPortal() {
     setNewCustomerPassword("")
     setConfirmCustomerPassword("")
     setShowCustomerPassword(false)
+    setDeletingCustomerId(null)
     setPhone("")
     setPassword("")
     setMessage("")
@@ -218,6 +223,42 @@ export default function AdminPortal() {
     setPasswordCustomerId((current) =>
       current === customerId ? null : customerId,
     )
+  }
+
+  const removeCustomerSignIn = async (customer: AdminCustomer) => {
+    if (
+      !window.confirm(
+        `Permanently remove sign-in access for ${customer.name}? Their profile, points, memberships, and activity data will remain stored, but they will no longer be able to sign in with this account.`,
+      )
+    )
+      return
+    setDeletingCustomerId(customer.id)
+    setMessage("")
+    try {
+      const result = await adminRequest<{ authDeletedAt: string }>(
+        `/admin/customers/${customer.id}/sign-in`,
+        { method: "DELETE" },
+      )
+      setCustomers((items) =>
+        items.map((item) =>
+          item.id === customer.id
+            ? { ...item, authDeletedAt: result.authDeletedAt }
+            : item,
+        ),
+      )
+      if (passwordCustomerId === customer.id) setPasswordCustomerId(null)
+      setMessage(
+        `${customer.name}'s Supabase sign-in account was removed. Their customer data remains archived.`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to remove the customer sign-in.",
+      )
+    } finally {
+      setDeletingCustomerId(null)
+    }
   }
 
   const filteredBusinesses = useMemo(() => {
@@ -447,7 +488,10 @@ export default function AdminPortal() {
         ) : (
           <div className="admin-customer-list">
             {filteredCustomers.map((customer) => (
-              <article key={customer.id}>
+              <article
+                className={customer.authDeletedAt ? "is-archived" : ""}
+                key={customer.id}
+              >
                 <div className="admin-customer-avatar">
                   {customer.name.charAt(0).toUpperCase() || "C"}
                 </div>
@@ -471,6 +515,15 @@ export default function AdminPortal() {
                   <small className="admin-customer-id">
                     Customer ID: {customer.id}
                   </small>
+                  <span
+                    className={`admin-auth-status ${
+                      customer.authDeletedAt ? "is-archived" : ""
+                    }`}
+                  >
+                    {customer.authDeletedAt
+                      ? `Sign-in removed ${new Date(customer.authDeletedAt).toLocaleDateString("en-IN")}`
+                      : "Supabase sign-in active"}
+                  </span>
                 </div>
                 <div
                   className={`admin-inactive-days ${
@@ -482,16 +535,35 @@ export default function AdminPortal() {
                     {customer.inactiveDays === 1 ? "day" : "days"} since login
                   </span>
                 </div>
-                <button
-                  className="admin-password-button"
-                  type="button"
-                  onClick={() => toggleCustomerPasswordForm(customer.id)}
-                >
-                  {passwordCustomerId === customer.id
-                    ? "Cancel"
-                    : "Change password"}
-                </button>
-                {passwordCustomerId === customer.id && (
+                <div className="admin-customer-actions">
+                  {customer.authDeletedAt ? (
+                    <span>Customer data archived</span>
+                  ) : (
+                    <>
+                      <button
+                        className="admin-password-button"
+                        type="button"
+                        onClick={() => toggleCustomerPasswordForm(customer.id)}
+                      >
+                        {passwordCustomerId === customer.id
+                          ? "Cancel"
+                          : "Change password"}
+                      </button>
+                      <button
+                        className="admin-remove-signin-button"
+                        disabled={deletingCustomerId === customer.id}
+                        type="button"
+                        onClick={() => removeCustomerSignIn(customer)}
+                      >
+                        {deletingCustomerId === customer.id
+                          ? "Removing…"
+                          : "Remove sign-in"}
+                      </button>
+                    </>
+                  )}
+                </div>
+                {!customer.authDeletedAt &&
+                  passwordCustomerId === customer.id && (
                   <form
                     className="admin-password-form"
                     onSubmit={changeCustomerPassword}
@@ -545,7 +617,7 @@ export default function AdminPortal() {
                       {changingPassword ? "Changing…" : "Save new password"}
                     </button>
                   </form>
-                )}
+                  )}
               </article>
             ))}
             {!loading && filteredCustomers.length === 0 && (
