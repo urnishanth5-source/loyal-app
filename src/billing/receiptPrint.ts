@@ -28,7 +28,6 @@ export type ThermalReceiptData = {
   footerNote?: string
   refundedPaise?: number
   creditNoteNumbers?: string[]
-  provisional?: boolean
 }
 
 const escapeHtml = (value: unknown) =>
@@ -235,17 +234,12 @@ export function buildThermalReceiptHtml(
         ? `<div class="gstin">GSTIN: ${escapeHtml(data.seller.gstin)}</div>`
         : ""
     }
-    <h2 class="tax-title">${data.provisional ? "OFFLINE PROVISIONAL RECEIPT" : "TAX INVOICE"}</h2>
+    <h2 class="tax-title">TAX INVOICE</h2>
   </header>
   <div class="separator"></div>
   ${status}
-  ${
-    data.provisional
-      ? '<div class="status">OFFICIAL GST INVOICE NUMBER AND LOYALTY POINTS PENDING SYNC</div>'
-      : ""
-  }
   <section class="meta">
-    <div class="meta-row"><span>${data.provisional ? "Provisional ref." : "Invoice"}</span><strong>${escapeHtml(data.invoiceNumber)}</strong></div>
+    <div class="meta-row"><span>Invoice</span><strong>${escapeHtml(data.invoiceNumber)}</strong></div>
     <div class="meta-row"><span>Date</span><strong>${escapeHtml(formattedDate)}</strong></div>
     <div class="meta-row"><span>Customer</span><strong>${escapeHtml(customer)}${
       phone ? `<br>${escapeHtml(phone)}` : ""
@@ -268,7 +262,7 @@ export function buildThermalReceiptHtml(
     <div class="payments">${paymentRows || '<div class="payment-row"><span>Not recorded</span></div>'}</div>
   </section>
   <footer>
-    <div>${data.provisional ? "Points pending synchronization" : `Points awarded: ${escapeHtml(data.pointsAwarded)}`}</div>
+    <div>Points awarded: ${escapeHtml(data.pointsAwarded)}</div>
     ${
       data.pointsReversed
         ? `<div>Points reversed: ${escapeHtml(data.pointsReversed)}</div>`

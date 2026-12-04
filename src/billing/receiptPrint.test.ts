@@ -86,21 +86,6 @@ describe("thermal receipt", () => {
     expect(html).toContain("Cotton shirt")
   })
 
-  it("clearly labels an offline receipt as provisional", () => {
-    const html = buildThermalReceiptHtml(
-      receipt({
-        invoiceNumber: "OFF-280326-A1B2",
-        provisional: true,
-        pointsAwarded: 0,
-      }),
-      80,
-    )
-    expect(html).toContain("OFFLINE PROVISIONAL RECEIPT")
-    expect(html).toContain("OFFICIAL GST INVOICE NUMBER AND LOYALTY POINTS PENDING SYNC")
-    expect(html).toContain("Provisional ref.")
-    expect(html).toContain("Points pending synchronization")
-  })
-
   it("omits zero-value optional totals", () => {
     const data = receipt()
     data.totals.lineDiscountPaise = 0

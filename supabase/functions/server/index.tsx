@@ -1772,7 +1772,6 @@ const billingSettingsResponse = (row: any) =>
             ? row.catalog_option_values.categories
             : [],
         },
-        updatedAt: row.updated_at,
       }
     : null
 
@@ -1802,7 +1801,6 @@ const catalogResponse = (row: any) => ({
     : "none",
   discountValue: Number(row.discount_value ?? 0),
   active: Boolean(row.active),
-  updatedAt: row.updated_at,
 })
 
 app.get(`${prefix}/billing/settings`, async (c) => {
@@ -1827,22 +1825,6 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   const businessId = Number(body.businessId)
   if (!(await ownedBusiness(businessId, user.id)))
     return c.json({ error: "You do not own this business." }, 403)
-  if (body.baseUpdatedAt) {
-    const { data: current } = await adminClient()
-      .from("billing_settings")
-      .select("*")
-      .eq("business_id", businessId)
-      .maybeSingle()
-    if (current?.updated_at && current.updated_at !== body.baseUpdatedAt)
-      return c.json(
-        {
-          error: "Billing settings changed on another device.",
-          code: "SYNC_CONFLICT",
-          serverEntity: billingSettingsResponse(current),
-        },
-        409,
-      )
-  }
   const gstin = String(body.gstin ?? "")
     .trim()
     .toUpperCase()
@@ -2172,25 +2154,12 @@ app.post(`${prefix}/billing/catalog`, async (c) => {
   if (!(await ownedBusiness(businessId, user.id)))
     return c.json({ error: "You do not own this business." }, 403)
   try {
-    const requestedId = String(body.id ?? "")
-    const itemId = /^[0-9a-f]{8}-[0-9a-f-]{28}$/i.test(requestedId)
-      ? requestedId
-      : crypto.randomUUID()
     const { data, error } = await adminClient()
       .from("billing_catalog_items")
-      .insert(catalogRow(body, user.id, businessId, itemId))
+      .insert(catalogRow(body, user.id, businessId, crypto.randomUUID()))
       .select("*")
       .single()
-    if (error) {
-      const { data: existing } = await adminClient()
-        .from("billing_catalog_items")
-        .select("*")
-        .eq("id", itemId)
-        .eq("business_id", businessId)
-        .maybeSingle()
-      if (existing) return c.json({ item: catalogResponse(existing) })
-      throw error
-    }
+    if (error) throw error
     return c.json({ item: catalogResponse(data) }, 201)
   } catch (error: any) {
     return c.json(
@@ -2555,32 +2524,14 @@ app.put(`${prefix}/billing/catalog/:id`, async (c) => {
     return c.json({ error: "You do not own this business." }, 403)
   try {
     const row = catalogRow(body, user.id, businessId, c.req.param("id"))
-    let request = adminClient()
+    const { data, error } = await adminClient()
       .from("billing_catalog_items")
       .update(row)
       .eq("id", c.req.param("id"))
       .eq("business_id", businessId)
-    if (body.baseUpdatedAt) request = request.eq("updated_at", body.baseUpdatedAt)
-    const { data, error } = await request
       .select("*")
-      .maybeSingle()
+      .single()
     if (error) throw error
-    if (!data) {
-      const { data: current } = await adminClient()
-        .from("billing_catalog_items")
-        .select("*")
-        .eq("id", c.req.param("id"))
-        .eq("business_id", businessId)
-        .maybeSingle()
-      return c.json(
-        {
-          error: "This catalog item changed on another device.",
-          code: "SYNC_CONFLICT",
-          serverEntity: current ? catalogResponse(current) : null,
-        },
-        409,
-      )
-    }
     return c.json({ item: catalogResponse(data) })
   } catch (error: any) {
     return c.json({ error: error?.message ?? "Unable to update item." }, 400)
@@ -2701,82 +2652,6 @@ app.post(`${prefix}/billing/customers`, async (c) => {
   )
 })
 
-app.get(`${prefix}/billing/offline-snapshot`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
-
-  const [settingsResult, catalogResult, invoicesResult, state] =
-    await Promise.all([
-      adminClient()
-        .from("billing_settings")
-        .select("*")
-        .eq("business_id", businessId)
-        .maybeSingle(),
-      adminClient()
-        .from("billing_catalog_items")
-        .select("*")
-        .eq("business_id", businessId)
-        .order("name"),
-      adminClient()
-        .from("billing_invoices")
-        .select("*")
-        .eq("business_id", businessId)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      kv.get(`state:${user.id}`),
-    ])
-  if (settingsResult.error) throw settingsResult.error
-  if (catalogResult.error) throw catalogResult.error
-  if (invoicesResult.error) throw invoicesResult.error
-
-  const invoiceIds = (invoicesResult.data ?? []).map((invoice: any) => invoice.id)
-  const [itemsResult, paymentsResult] =
-    invoiceIds.length > 0
-      ? await Promise.all([
-          adminClient()
-            .from("billing_invoice_items")
-            .select("*")
-            .in("invoice_id", invoiceIds)
-            .order("line_number"),
-          adminClient()
-            .from("billing_payments")
-            .select("*")
-            .in("invoice_id", invoiceIds),
-        ])
-      : [{ data: [], error: null }, { data: [], error: null }]
-  if (itemsResult.error) throw itemsResult.error
-  if (paymentsResult.error) throw paymentsResult.error
-
-  const customers = (Array.isArray(state?.customers) ? state.customers : []).map(
-    (customer: any) => ({
-      id: String(customer.id),
-      name: customer.name,
-      phone: customer.phone,
-      maskedPhone: maskPhone(customer.phone),
-      points: Number(customer.points ?? 0),
-    }),
-  )
-  return c.json({
-    settings: billingSettingsResponse(settingsResult.data),
-    catalog: (catalogResult.data ?? []).map(catalogResponse),
-    customers,
-    invoices: (invoicesResult.data ?? []).map((invoice: any) => ({
-      summary: invoiceSummaryResponse(invoice),
-      invoice,
-      items: (itemsResult.data ?? []).filter(
-        (item: any) => item.invoice_id === invoice.id,
-      ),
-      payments: (paymentsResult.data ?? []).filter(
-        (payment: any) => payment.invoice_id === invoice.id,
-      ),
-    })),
-    syncedAt: new Date().toISOString(),
-  })
-})
-
 app.post(`${prefix}/billing/quote`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
@@ -2820,7 +2695,6 @@ const invoiceSummaryResponse = (row: any) => ({
   pointsAwarded: Number(row.points_awarded),
   pointsReversed: Number(row.points_reversed),
   createdAt: row.created_at,
-  occurredAt: row.occurred_at ?? row.created_at,
 })
 
 app.post(`${prefix}/billing/invoices`, async (c) => {
@@ -2891,18 +2765,8 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
     const pointsAwarded = membership
       ? Math.floor((quote.totalPaise * Number(settings.points_per_rupee)) / 100)
       : 0
-    const requestedInvoiceId = String(body.invoiceId ?? "")
-    const invoiceId = /^[0-9a-f]{8}-[0-9a-f-]{28}$/i.test(requestedInvoiceId)
-      ? requestedInvoiceId
-      : crypto.randomUUID()
+    const invoiceId = crypto.randomUUID()
     const idempotencyKey = String(body.idempotencyKey || crypto.randomUUID())
-    const occurredAt = body.occurredAt ? new Date(body.occurredAt) : new Date()
-    if (
-      Number.isNaN(occurredAt.getTime()) ||
-      occurredAt.getTime() > Date.now() + 10 * 60 * 1000 ||
-      occurredAt.getTime() < Date.now() - 366 * 24 * 60 * 60 * 1000
-    )
-      throw new Error("The sale date on this device is invalid.")
     const activity = membership
       ? {
           id: `billing:${invoiceId}`,
@@ -2946,7 +2810,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
           id: invoiceId,
           idempotency_key: idempotencyKey,
           invoice_prefix: settings.invoice_prefix,
-          fiscal_year: currentIndianFiscalYear(occurredAt),
+          fiscal_year: currentIndianFiscalYear(),
           customer_id: membership ? String(body.customer.id) : "",
           customer_name: membership?.customerName ?? "",
           customer_phone: membership?.phone ?? "",
@@ -2972,17 +2836,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       },
     )
     if (error) throw error
-    const { data: occurredInvoice, error: occurredError } = await adminClient()
-      .from("billing_invoices")
-      .update({ occurred_at: occurredAt.toISOString() })
-      .eq("id", invoiceId)
-      .eq("business_id", businessId)
-      .select("*")
-      .single()
-    // The invoice transaction has already committed. Older deployments may not
-    // have the optional occurred_at migration yet, so never turn a valid sale
-    // into an apparent failure solely because chronology metadata was not saved.
-    const invoice = occurredError ? result.invoice : (occurredInvoice ?? result.invoice)
+    const invoice = result.invoice
     if (membership && pointsAwarded > 0) {
       const customerLogin = await resolveCustomerUser(membership.phone)
       if (customerLogin)

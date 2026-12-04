@@ -54,14 +54,9 @@ export async function downloadInvoicePdf({
     9,
   )
   y -= 30
-  const provisional = invoice.syncStatus === "pending"
-  text(provisional ? "OFFLINE PROVISIONAL RECEIPT" : "TAX INVOICE", 42, 15, bold)
+  text("TAX INVOICE", 42, 15, bold)
   text(invoice.invoiceNumber, 370, 11, bold)
   y -= 18
-  if (provisional) {
-    text("Official GST invoice number and loyalty points pending sync", 42, 9, bold)
-    y -= 16
-  }
   text(new Date(invoice.createdAt).toLocaleString("en-IN"), 370, 9)
   y -= 25
   text(
@@ -122,13 +117,7 @@ export async function downloadInvoicePdf({
     9,
   )
   y -= 16
-  text(
-    provisional
-      ? "Loyalty points pending synchronization"
-      : `Loyalty points awarded: ${invoice.pointsAwarded}`,
-    42,
-    9,
-  )
+  text(`Loyalty points awarded: ${invoice.pointsAwarded}`, 42, 9)
   y = 45
   text("Computer generated invoice", 42, 8, regular, rgb(0.45, 0.4, 0.5))
   const bytes = await pdfDocument.save()

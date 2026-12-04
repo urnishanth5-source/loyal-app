@@ -7,14 +7,8 @@ import {
   useState,
 } from "react"
 import QRCode from "qrcode"
-import { ApiRequestError, apiRequest, supabase } from "./supabase"
+import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
-import {
-  clearAccountOfflineData,
-  readAccountShell,
-  readBillingSnapshot,
-  saveAccountShell,
-} from "./billing/offline"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -973,60 +967,114 @@ function SignIn({
 
   if (!role) {
     return (
-      <main className="role-entry-page">
-        <header className="role-entry-header">
-          <Brand light />
-          <span>Rewards made simple</span>
-        </header>
-        <section className="role-entry-content">
-          <div className="role-entry-copy">
-            <div className="eyebrow text-[#ffaddb]">
-              <Icon name="spark" size={17} /> Welcome to Perklyn
+      <main
+        className="perklyn-entry"
+        onPointerMove={(event) => {
+          if (
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+            !window.matchMedia("(pointer: fine)").matches
+          )
+            return
+          const rect = event.currentTarget.getBoundingClientRect()
+          event.currentTarget.style.setProperty(
+            "--pointer-x",
+            String((event.clientX - rect.left) / rect.width),
+          )
+          event.currentTarget.style.setProperty(
+            "--pointer-y",
+            String((event.clientY - rect.top) / rect.height),
+          )
+        }}
+      >
+        <div className="perklyn-entry-media" aria-hidden="true">
+          <video
+            src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
+            poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="auto"
+          />
+        </div>
+        <nav className="perklyn-entry-nav perklyn-liquid-glass" aria-label="Perklyn">
+          <button
+            type="button"
+            className="perklyn-entry-brand"
+            onClick={() => window.location.reload()}
+          >
+            <span className="perklyn-entry-brand-mark">
+              <img src="/perklyn-logo.svg" alt="" />
+            </span>
+            PERKLYN
+          </button>
+          <div className="perklyn-entry-links">
+            <button type="button" onClick={() => chooseRole("customer")}>
+              Customers
+            </button>
+            <button type="button" onClick={() => chooseRole("business")}>
+              Business
+            </button>
+          </div>
+          <button
+            type="button"
+            className="perklyn-entry-download"
+            onClick={() => {
+              window.location.href = "/download"
+            }}
+          >
+            Get the app
+          </button>
+        </nav>
+
+        <section className="perklyn-entry-stage">
+          <div className="perklyn-entry-kicker">
+            Loyalty, made for everyone
+          </div>
+          <h1>Every visit. More rewarding.</h1>
+          <span className="perklyn-entry-lens perklyn-liquid-glass" aria-hidden="true" />
+          <div className="perklyn-entry-dock perklyn-liquid-glass">
+            <div className="perklyn-entry-dock-copy">
+              <small>Welcome to Perklyn</small>
+              <p>
+                Choose how you use Perklyn and open the experience made for you.
+              </p>
             </div>
-            <h1>How would you like to continue?</h1>
-            <p>
-              Choose your account type to open the right Perklyn experience.
-              You can return here anytime before signing in.
-            </p>
+            <div className="perklyn-entry-actions">
+              <button
+                type="button"
+                className="perklyn-role-action"
+                onClick={() => chooseRole("customer")}
+              >
+                <i>
+                  <Icon name="card" size={19} />
+                </i>
+                <span>
+                  <small>I am a</small>
+                  <b>Customer</b>
+                </span>
+                <Icon name="arrow" size={17} />
+              </button>
+              <button
+                type="button"
+                className="perklyn-role-action is-business"
+                onClick={() => chooseRole("business")}
+              >
+                <i>
+                  <Icon name="building" size={19} />
+                </i>
+                <span>
+                  <small>I represent a</small>
+                  <b>Business</b>
+                </span>
+                <Icon name="arrow" size={17} />
+              </button>
+            </div>
           </div>
-          <div className="role-entry-options">
-            <button onClick={() => chooseRole("customer")}>
-              <i>
-                <Icon name="card" size={28} />
-              </i>
-              <span>
-                <small>I am a</small>
-                <b>Customer</b>
-                <em>
-                  View loyalty cards, track points, and claim rewards from your
-                  favorite businesses.
-                </em>
-              </span>
-              <strong>
-                Continue <Icon name="arrow" size={18} />
-              </strong>
-            </button>
-            <button onClick={() => chooseRole("business")}>
-              <i>
-                <Icon name="building" size={28} />
-              </i>
-              <span>
-                <small>I represent a</small>
-                <b>Business</b>
-                <em>
-                  Manage customers, issue points, create rewards, and run your
-                  billing workspace.
-                </em>
-              </span>
-              <strong>
-                Continue <Icon name="arrow" size={18} />
-              </strong>
-            </button>
-          </div>
-          <div className="role-entry-note">
+          <div className="perklyn-entry-footnote">
             Secure accounts powered by Supabase
             <button onClick={() => (window.location.href = "/privacy-policy")}>
-              Privacy Policy
+              Privacy
             </button>
           </div>
         </section>
@@ -1036,25 +1084,35 @@ function SignIn({
 
   return (
     <main
-      className={`signin-shell ${
+      className={`signin-shell perklyn-auth-shell ${
         !showRecovery && !showSignup ? "signin-shell-login" : ""
       }`}
       onPointerDown={() => setMascotBlink((blink) => blink + 1)}
     >
+      <div className="perklyn-auth-media" aria-hidden="true">
+        <video
+          src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
+          poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+        />
+      </div>
       <section className="signin-story">
-        <div className="absolute inset-0 opacity-15 bg-[radial-gradient(circle_at_70%_20%,#ff70b9_0,transparent_34%),radial-gradient(circle_at_15%_80%,#4f8d78_0,transparent_38%)]" />
         <div className="relative z-10 flex h-full max-w-[46rem] flex-col justify-between">
           <Brand light />
           <div className="max-w-[37rem] py-16">
             <div className="eyebrow text-[#ffaddb]">
-              <Icon name="spark" size={17} /> One wallet. Every reward.
+              <Icon name="spark" size={17} /> Perklyn rewards
             </div>
             <div className="mt-6 text-[clamp(2.8rem,5.7vw,5.5rem)] font-extrabold leading-[.95] tracking-[-0.06em] text-white">
-              Loyalty that feels rewarding.
+              Every visit. More rewarding.
             </div>
             <p className="mt-7 max-w-[34rem] text-lg leading-8 text-[#c5d7d0]">
-              Connect with the businesses you love and keep every point, perk,
-              and reward in one beautifully simple place.
+              One beautifully simple place for businesses and customers to
+              connect, earn, and grow.
             </p>
             {!showRecovery && !showSignup && (
               <div className="login-loyalty-visual">
@@ -3670,7 +3728,6 @@ function BusinessDashboard({
   profile,
   onCustomerAdded,
   onCustomerChanged,
-  offlineMode = false,
 }: {
   onLogout: () => void
   onNotifications: () => void
@@ -3684,7 +3741,6 @@ function BusinessDashboard({
   profile?: Profile
   onCustomerAdded: (customer: Customer, businessId: number) => void
   onCustomerChanged: (customer: Customer, businessId: number) => void
-  offlineMode?: boolean
 }) {
   const safeProfile: Profile =
     profile && typeof profile.name === "string"
@@ -3703,6 +3759,8 @@ function BusinessDashboard({
   const [showNfc, setShowNfc] = useState(false)
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
+  const [showFeatures, setShowFeatures] = useState(false)
+  const featureIsland = useRef<HTMLDivElement>(null)
   const [broadcastTitle, setBroadcastTitle] = useState("")
   const [broadcastBody, setBroadcastBody] = useState("")
   const [broadcastAudience, setBroadcastAudience] = useState(0)
@@ -3765,6 +3823,26 @@ function BusinessDashboard({
       errorCorrectionLevel: "H",
     }).then(setQrImage)
   }, [showQr, businessQrCode])
+
+  useEffect(() => {
+    if (!showFeatures) return
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (
+        event.target instanceof Node &&
+        !featureIsland.current?.contains(event.target)
+      )
+        setShowFeatures(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowFeatures(false)
+    }
+    document.addEventListener("mousedown", closeOnOutsideClick)
+    document.addEventListener("keydown", closeOnEscape)
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick)
+      document.removeEventListener("keydown", closeOnEscape)
+    }
+  }, [showFeatures])
 
   useEffect(() => {
     if (!selectedId || !selected) return
@@ -4048,42 +4126,6 @@ function BusinessDashboard({
     }
   }
 
-  if (offlineMode)
-    return (
-      <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
-        <DashboardHeader
-          title={merchant.name}
-          subtitle="Business portal · offline"
-          onLogout={onLogout}
-          onSettings={() => undefined}
-          onNotifications={() => undefined}
-          unreadCount={0}
-          floating
-        />
-        <main className="dashboard-main">
-          <section className="billing-empty">
-            <div className="page-kicker">Offline mode</div>
-            <b>Billing is ready on this device</b>
-            <span>
-              Catalog, checkout, receipts, and queued changes remain available.
-              Loyalty, NFC, notifications, and account settings need internet.
-            </span>
-            <Button onClick={() => setShowBilling(true)}>
-              <Icon name="card" size={18} />
-              Open Billing / POS
-            </Button>
-          </section>
-        </main>
-        {showBilling && (
-          <BillingWorkspace
-            merchant={merchant}
-            onClose={() => setShowBilling(false)}
-            onDataChanged={async () => undefined}
-          />
-        )}
-      </div>
-    )
-
   return (
     <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
       <DashboardHeader
@@ -4108,43 +4150,129 @@ function BusinessDashboard({
                 : "Here’s what’s happening with your loyalty community."}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setShowBilling(true)}>
+          <div className="business-primary-actions" ref={featureIsland}>
+            <Button
+              onClick={() => {
+                setShowFeatures(false)
+                setShowBilling(true)
+              }}
+            >
               <Icon name="card" size={18} />
               Billing / POS
             </Button>
-            <Button onClick={() => setShowRfid(true)}>
-              <Icon name="nfc" size={18} />
-              RFID Cards
-            </Button>
-            <Button variant="secondary" onClick={() => setShowNfc(true)}>
-              <Icon name="nfc" size={18} />
-              Issue points by NFC
-            </Button>
-            <Button variant="secondary" onClick={() => setShowQr(true)}>
+            <Button
+              variant="secondary"
+              className={showFeatures ? "features-trigger active" : "features-trigger"}
+              onClick={() => setShowFeatures((open) => !open)}
+            >
               <Icon name="grid" size={18} />
-              View QR code
+              Features
+              <Icon name="chevron" size={15} />
             </Button>
-            <Button variant="secondary" onClick={() => setShowHistory(true)}>
-              <Icon name="grid" size={18} />
-              History
-            </Button>
-            <Button variant="secondary" onClick={() => setShowRewards(true)}>
-              <Icon name="gift" size={18} />
-              Manage rewards
-            </Button>
-            <Button variant="secondary" onClick={openCardEditor}>
-              <Icon name="card" size={18} />
-              Edit loyalty card
-            </Button>
-            <Button variant="secondary" onClick={openBroadcast}>
-              <Icon name="bell" size={18} />
-              Send notification
-            </Button>
-            <Button onClick={() => setShowAdd(true)}>
-              <Icon name="plus" size={18} />
-              Add customer
-            </Button>
+            {showFeatures && (
+              <div
+                id="business-features-island"
+                className="business-features-island"
+                role="menu"
+                aria-label="Business features"
+              >
+                <div className="business-features-heading">
+                  <span>Business features</span>
+                  <small>Choose what you want to manage</small>
+                </div>
+                <div className="business-features-grid">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowRfid(true)
+                    }}
+                  >
+                    <Icon name="nfc" size={18} />
+                    RFID Cards
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowNfc(true)
+                    }}
+                  >
+                    <Icon name="nfc" size={18} />
+                    Issue points by NFC
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowQr(true)
+                    }}
+                  >
+                    <Icon name="grid" size={18} />
+                    View QR code
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowHistory(true)
+                    }}
+                  >
+                    <Icon name="grid" size={18} />
+                    History
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowRewards(true)
+                    }}
+                  >
+                    <Icon name="gift" size={18} />
+                    Manage rewards
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      openCardEditor()
+                    }}
+                  >
+                    <Icon name="card" size={18} />
+                    Edit loyalty card
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      openBroadcast()
+                    }}
+                  >
+                    <Icon name="bell" size={18} />
+                    Send notification
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="featured"
+                    onClick={() => {
+                      setShowFeatures(false)
+                      setShowAdd(true)
+                    }}
+                  >
+                    <Icon name="plus" size={18} />
+                    Add customer
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -5794,7 +5922,6 @@ function PerklynApp() {
   })
   const [activeRole, setActiveRole] = useState<Role | null>(null)
   const [backendReady, setBackendReady] = useState(false)
-  const [offlineAccount, setOfflineAccount] = useState(false)
   const [loading, setLoading] = useState(true)
   const [passwordRecovery, setPasswordRecovery] = useState(
     () =>
@@ -5990,22 +6117,7 @@ function PerklynApp() {
     setClaims(result.state?.claims ?? [])
     setActivities(result.state?.activities ?? [])
     setCustomers(result.state?.customers ?? [])
-    const { data: sessionData } = await supabase.auth.getSession()
-    if (sessionData.session?.user.id && role === "business") {
-      await saveAccountShell({
-        ownerUserId: sessionData.session.user.id,
-        profile: {
-          role,
-          name: result.profile.name,
-          phone: result.profile.phone,
-          businessName: result.profile.businessName,
-        },
-        businesses: connectedBusinesses,
-        savedAt: new Date().toISOString(),
-      }).catch(() => undefined)
-    }
     setPortal(role)
-    setOfflineAccount(false)
     setBackendReady(true)
   }
 
@@ -6025,36 +6137,7 @@ function PerklynApp() {
           await loadAccount()
         } catch (error) {
           console.error("Unable to restore Perklyn session", error)
-          const cached =
-            error instanceof ApiRequestError && error.network
-              ? await readAccountShell(data.session.user.id).catch(() => null)
-              : null
-          const billingCache =
-            cached?.businesses?.[0]?.id != null
-              ? await readBillingSnapshot(
-                  data.session.user.id,
-                  Number(cached.businesses[0].id),
-                ).catch(() => null)
-              : null
-          if (
-            cached?.profile?.role === "business" &&
-            cached.businesses.length > 0 &&
-            billingCache?.ready
-          ) {
-            setActiveRole("business")
-            setProfile({
-              name: cached.profile.name,
-              phone: cached.profile.phone,
-              isNew: false,
-            })
-            setBusinessList(cached.businesses)
-            setBusinessDirectory(cached.businesses)
-            setPortal("business")
-            setOfflineAccount(true)
-            setBackendReady(true)
-          } else {
-            await supabase.auth.signOut()
-          }
+          await supabase.auth.signOut()
         }
       }
       setLoading(false)
@@ -6291,12 +6374,8 @@ function PerklynApp() {
   }
 
   const logout = async () => {
-    const { data } = await supabase.auth.getSession()
-    if (data.session?.user.id)
-      await clearAccountOfflineData(data.session.user.id).catch(() => undefined)
     await supabase.auth.signOut()
     setBackendReady(false)
-    setOfflineAccount(false)
     setActiveRole(null)
     setBusinessList([])
     setBusinessDirectory([])
@@ -6367,7 +6446,6 @@ function PerklynApp() {
           loadNotifications().catch(() => undefined)
         }}
         unreadCount={unreadCount}
-        offlineMode={offlineAccount}
       />
     ) : portal === "customer" && activeRole === "customer" ? (
       <CustomerDashboard
