@@ -4127,7 +4127,7 @@ function BusinessDashboard({
   }
 
   return (
-    <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
+    <div className="app-dashboard business-portal-theme min-h-screen bg-[#f8f3ff]">
       <DashboardHeader
         title={merchant.name}
         subtitle="Business portal"
@@ -5941,6 +5941,17 @@ function PerklynApp() {
   const [showNotificationPrompt, setShowNotificationPrompt] = useState(false)
   const [notificationBusinessId, setNotificationBusinessId] =
     useState<number | null>(null)
+
+  useEffect(() => {
+    if (activeRole === "business") {
+      document.documentElement.dataset.portalTheme = "business"
+    } else {
+      delete document.documentElement.dataset.portalTheme
+    }
+    return () => {
+      delete document.documentElement.dataset.portalTheme
+    }
+  }, [activeRole])
 
   const loadNotifications = async () => {
     const result = await apiRequest<{

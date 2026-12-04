@@ -282,12 +282,36 @@ export default function AdminPortal() {
 
   if (!authenticated) {
     return (
-      <main className="admin-login-page">
-        <section className="admin-login-card">
+      <main className="admin-login-page admin-oddhours">
+        <div className="admin-glass-media" aria-hidden="true">
+          <video
+            src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
+            poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="auto"
+          />
+        </div>
+        <header className="admin-login-nav admin-liquid-glass">
           <a href="/" className="admin-brand">
-            <img src="/perklyn-logo.svg" alt="" />
-            <span>Perklyn</span>
+            <span className="admin-brand-mark">
+              <img src="/perklyn-logo.svg" alt="" />
+            </span>
+            <span>PERKLYN ADMIN</span>
           </a>
+          <small>Restricted system</small>
+        </header>
+        <section className="admin-login-story">
+          <div className="admin-kicker">Perklyn control</div>
+          <h1>Manage every account with clarity.</h1>
+          <p>
+            A secure command center for business access, customer accounts, and
+            platform operations.
+          </p>
+        </section>
+        <section className="admin-login-card">
           <div className="admin-kicker">Restricted access</div>
           <h1>Administrator sign in</h1>
           <p>
@@ -339,10 +363,23 @@ export default function AdminPortal() {
     (customer) => customer.inactiveDays === 0,
   ).length
   return (
-    <main className="admin-page">
-      <header className="admin-header">
+    <main className="admin-page admin-oddhours">
+      <div className="admin-glass-media" aria-hidden="true">
+        <video
+          src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
+          poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+        />
+      </div>
+      <header className="admin-header admin-liquid-glass">
         <a href="/" className="admin-brand">
-          <img src="/perklyn-logo.svg" alt="" />
+          <span className="admin-brand-mark">
+            <img src="/perklyn-logo.svg" alt="" />
+          </span>
           <span>Perklyn Admin</span>
         </a>
         <div>
