@@ -4334,6 +4334,9 @@ function BusinessDashboard({
             <label className="search-box">
               <Icon name="search" size={18} />
               <input
+                ref={(element) =>
+                  element?.style.setProperty("color", "#ffffff", "important")
+                }
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search name or phone"
