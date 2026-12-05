@@ -988,8 +988,8 @@ function SignIn({
       >
         <div className="perklyn-entry-media" aria-hidden="true">
           <video
-            src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
-            poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+            src="/assets/perklyn-glass.mp4"
+            poster="/assets/perklyn-glass.webp"
             autoPlay
             loop
             muted
@@ -1091,8 +1091,8 @@ function SignIn({
     >
       <div className="perklyn-auth-media" aria-hidden="true">
         <video
-          src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
-          poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+          src="/assets/perklyn-glass.mp4"
+          poster="/assets/perklyn-glass.webp"
           autoPlay
           loop
           muted

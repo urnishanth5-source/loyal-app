@@ -9078,7 +9078,7 @@ html[data-theme="dark"] .app-last-updated {
   font-style: normal;
   font-weight: 400 700;
   font-display: swap;
-  src: url("https://cdn.w-nest.net/assets/font/5c2a822104a1/familjen-grotesk.woff2") format("woff2");
+  src: url("/assets/perklyn-grotesk.woff2") format("woff2");
 }
 
 @font-face {
@@ -9086,7 +9086,7 @@ html[data-theme="dark"] .app-last-updated {
   font-style: normal;
   font-weight: 400 600;
   font-display: swap;
-  src: url("https://cdn.w-nest.net/assets/font/20cbb538069d/azeret-mono.woff2") format("woff2");
+  src: url("/assets/perklyn-mono.woff2") format("woff2");
 }
 
 .perklyn-entry,
@@ -9905,7 +9905,7 @@ html[data-theme="dark"] .app-last-updated {
 
   .perklyn-entry-media,
   .perklyn-auth-media {
-    background: url("https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp") center / cover no-repeat;
+    background: url("/assets/perklyn-glass.webp") center / cover no-repeat;
   }
 }
 
@@ -10550,7 +10550,7 @@ html[data-theme="dark"] .app-last-updated {
   }
 
   .admin-glass-media {
-    background: url("https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp") center / cover no-repeat;
+    background: url("/assets/perklyn-glass.webp") center / cover no-repeat;
   }
 }
 

@@ -285,8 +285,8 @@ export default function AdminPortal() {
       <main className="admin-login-page admin-oddhours">
         <div className="admin-glass-media" aria-hidden="true">
           <video
-            src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
-            poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+            src="/assets/perklyn-glass.mp4"
+            poster="/assets/perklyn-glass.webp"
             autoPlay
             loop
             muted
@@ -366,8 +366,8 @@ export default function AdminPortal() {
     <main className="admin-page admin-oddhours">
       <div className="admin-glass-media" aria-hidden="true">
         <video
-          src="https://cdn.w-nest.net/assets/video/75d27cacfbc6/glass.mp4"
-          poster="https://cdn.w-nest.net/assets/image/2607768fca0a/glass.webp"
+          src="/assets/perklyn-glass.mp4"
+          poster="/assets/perklyn-glass.webp"
           autoPlay
           loop
           muted
