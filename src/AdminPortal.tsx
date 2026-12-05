@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react"
 import { projectId, publicAnonKey } from "../utils/supabase/info"
+import { countryCallingCodes } from "./countryCallingCodes"
 
 type AdminBusiness = {
   id: number
@@ -45,6 +46,7 @@ const adminRequest = async <T,>(
 }
 
 export default function AdminPortal() {
+  const [phoneCountry, setPhoneCountry] = useState("India")
   const [phone, setPhone] = useState("")
   const [password, setPassword] = useState("")
   const [businesses, setBusinesses] = useState<AdminBusiness[]>([])
@@ -101,9 +103,16 @@ export default function AdminPortal() {
     setLoading(true)
     setMessage("")
     try {
+      const country =
+        countryCallingCodes.find(
+          (option) => option.country === phoneCountry,
+        ) ?? countryCallingCodes[0]
       const result = await adminRequest<{ token: string }>("/admin/login", {
         method: "POST",
-        body: JSON.stringify({ phone: `+91${phone}`, password }),
+        body: JSON.stringify({
+          phone: `${country.dial} ${phone}`.trim(),
+          password,
+        }),
       })
       sessionStorage.setItem(sessionKey, result.token)
       setPassword("")
@@ -132,6 +141,7 @@ export default function AdminPortal() {
     setConfirmCustomerPassword("")
     setShowCustomerPassword(false)
     setDeletingCustomerId(null)
+    setPhoneCountry("India")
     setPhone("")
     setPassword("")
     setMessage("")
@@ -322,17 +332,43 @@ export default function AdminPortal() {
             <label>
               Admin phone
               <div className="admin-phone-field">
-                <span>+91</span>
+                <select
+                  aria-label="Admin country calling code"
+                  value={phoneCountry}
+                  onChange={(event) => setPhoneCountry(event.target.value)}
+                >
+                  {countryCallingCodes.map((option) => (
+                    <option
+                      key={`${option.country}-${option.dial}`}
+                      value={option.country}
+                    >
+                      {option.country} ({option.dial})
+                    </option>
+                  ))}
+                </select>
+                <span>
+                  {countryCallingCodes.find(
+                    (option) => option.country === phoneCountry,
+                  )?.dial ?? "+91"}
+                </span>
                 <input
                   required
                   type="tel"
-                  inputMode="numeric"
+                  inputMode="tel"
                   autoComplete="username"
                   value={phone}
                   onChange={(event) =>
-                    setPhone(event.target.value.replace(/\D/g, "").slice(0, 10))
+                    setPhone(
+                      event.target.value
+                        .replace(/[^\d\s()-]/g, "")
+                        .slice(0, 20),
+                    )
                   }
-                  placeholder="10-digit phone number"
+                  placeholder={
+                    phoneCountry === "India"
+                      ? "10-digit phone number"
+                      : "Phone number"
+                  }
                 />
               </div>
             </label>

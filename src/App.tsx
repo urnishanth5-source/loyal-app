@@ -121,6 +121,63 @@ const legacyCardColors: Record<string, string> = {
 const normalizeCardColor = (color: string) =>
   legacyCardColors[color] ?? color ?? cardColors[0].value
 
+const maxBusinessLogoLength = 100_000
+
+const resizeBusinessLogo = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      reject(new Error("Choose a PNG, JPG, or WebP image."))
+      return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      reject(new Error("Choose an image smaller than 8 MB."))
+      return
+    }
+
+    const objectUrl = URL.createObjectURL(file)
+    const image = new Image()
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const encode = (maximumSize: number, quality: number) => {
+        const scale = Math.min(
+          1,
+          maximumSize / Math.max(image.naturalWidth, image.naturalHeight),
+        )
+        const canvas = document.createElement("canvas")
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+        const context = canvas.getContext("2d")
+        if (!context) throw new Error("The logo could not be processed.")
+        context.drawImage(image, 0, 0, canvas.width, canvas.height)
+        return canvas.toDataURL("image/webp", quality)
+      }
+
+      try {
+        const preferred = encode(320, 0.78)
+        const logo =
+          preferred.length <= maxBusinessLogoLength
+            ? preferred
+            : encode(192, 0.65)
+        if (logo.length > maxBusinessLogoLength)
+          throw new Error(
+            "This image is too detailed. Choose a simpler or smaller logo.",
+          )
+        resolve(logo)
+      } catch (error) {
+        reject(
+          error instanceof Error
+            ? error
+            : new Error("The logo could not be processed."),
+        )
+      }
+    }
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      reject(new Error("The selected image could not be opened."))
+    }
+    image.src = objectUrl
+  })
+
 type ServerMembership = {
   business: Business
   points: number
@@ -830,7 +887,7 @@ function PhoneField({
   defaultLocal?: string
   onChange?: (value: string) => void
 }) {
-  const [country, setCountry] = useState("United States")
+  const [country, setCountry] = useState("India")
   const [local, setLocal] = useState(defaultLocal)
   const active =
     countryCallingCodes.find((item) => item.country === country) ??
@@ -900,7 +957,7 @@ function SignIn({
   const [authorizationError, setAuthorizationError] = useState("")
   const [accountName, setAccountName] = useState("")
   const [businessName, setBusinessName] = useState("")
-  const [phone, setPhone] = useState("+1 202 555 0147")
+  const [phone, setPhone] = useState("+91")
   const [email, setEmail] = useState("")
   const [recoveryEmail, setRecoveryEmail] = useState("")
   const [recoveryMessage, setRecoveryMessage] = useState("")
@@ -956,9 +1013,7 @@ function SignIn({
 
   const chooseRole = (nextRole: Role) => {
     setRole(nextRole)
-    setPhone(
-      nextRole === "customer" ? "+1 202 555 0147" : "+1 202 555 0188",
-    )
+    setPhone("+91")
     setShowSignup(false)
     setShowRecovery(false)
     setAuthorizationError("")
@@ -1339,9 +1394,6 @@ function SignIn({
                   Phone number
                   <PhoneField
                     key={role}
-                    defaultLocal={
-                      role === "customer" ? "202 555 0147" : "202 555 0188"
-                    }
                     onChange={setPhone}
                   />
                 </label>
@@ -3769,6 +3821,7 @@ function BusinessDashboard({
   const [cardName, setCardName] = useState(merchant.name)
   const [cardColor, setCardColor] = useState(merchant.color)
   const [cardLogo, setCardLogo] = useState(merchant.logo)
+  const [cardLogoError, setCardLogoError] = useState("")
   const selected = customers.find((item) => item.id === selectedId)
   const selectedActivities = selected
     ? activities.filter(
@@ -3976,6 +4029,7 @@ function BusinessDashboard({
     setCardName(merchant.name)
     setCardColor(merchant.color)
     setCardLogo(merchant.logo)
+    setCardLogoError("")
     setShowCardEditor(true)
   }
   const saveCard = (event: FormEvent) => {
@@ -3989,11 +4043,16 @@ function BusinessDashboard({
     )
     setShowCardEditor(false)
   }
-  const chooseLogo = (file?: File) => {
+  const chooseLogo = async (file?: File) => {
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => setCardLogo(String(reader.result))
-    reader.readAsDataURL(file)
+    setCardLogoError("")
+    try {
+      setCardLogo(await resizeBusinessLogo(file))
+    } catch (error) {
+      setCardLogoError(
+        error instanceof Error ? error.message : "Unable to use this logo.",
+      )
+    }
   }
   const resetRewardForm = () => {
     setEditingRewardId(null)
@@ -4680,6 +4739,11 @@ function BusinessDashboard({
                   onChange={(event) => chooseLogo(event.target.files?.[0])}
                 />
               </label>
+              {cardLogoError && (
+                <span className="field-error-message" role="alert">
+                  {cardLogoError}
+                </span>
+              )}
             </div>
             <div className="mt-7 flex justify-end gap-2">
               <Button

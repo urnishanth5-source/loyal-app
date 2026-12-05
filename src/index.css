@@ -2641,19 +2641,39 @@ button {
 
 .admin-phone-field {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: minmax(7.5rem, .9fr) auto minmax(7rem, 1.1fr);
   align-items: center;
+  overflow: hidden;
   border: 1px solid rgb(255 255 255 / 16%);
   border-radius: .85rem;
   background: rgb(255 255 255 / 8%);
 }
 
+.admin-phone-field select {
+  width: 100%;
+  min-width: 0;
+  align-self: stretch;
+  padding: .75rem;
+  border: 0;
+  border-right: 1px solid rgb(255 255 255 / 12%);
+  outline: 0;
+  color: white;
+  background: transparent;
+}
+
+.admin-phone-field select option {
+  color: #15172e;
+  background: white;
+}
+
 .admin-phone-field span {
-  padding-left: .9rem;
+  padding-left: .75rem;
   color: #ff9bd4;
+  white-space: nowrap;
 }
 
 .admin-phone-field input {
+  min-width: 0;
   border: 0;
   background: transparent;
 }

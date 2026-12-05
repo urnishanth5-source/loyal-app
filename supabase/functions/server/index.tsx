@@ -97,11 +97,21 @@ const sanitizeStateValue = (
   value: unknown,
   depth = 0,
   seen = new WeakSet<object>(),
+  fieldName = "",
 ): unknown => {
   if (depth > 8) throw new Error("Account data is nested too deeply.")
   if (value == null || typeof value === "boolean") return value
   if (typeof value === "number") return Number.isFinite(value) ? value : 0
-  if (typeof value === "string") return cleanText(value, 5_000)
+  if (typeof value === "string") {
+    if (fieldName === "logo" && value.startsWith("data:image/")) {
+      if (value.length > 100_000)
+        throw new Error("The business logo is too large.")
+      return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+        ? value
+        : "/perklyn-logo.svg"
+    }
+    return cleanText(value, fieldName === "logo" ? 2_000 : 5_000)
+  }
   if (typeof value !== "object")
     throw new Error("Account data contains an unsupported value.")
   if (seen.has(value))
@@ -111,7 +121,7 @@ const sanitizeStateValue = (
     if (value.length > 500)
       throw new Error("Account data contains too many items.")
     const sanitized = value.map((item) =>
-      sanitizeStateValue(item, depth + 1, seen),
+      sanitizeStateValue(item, depth + 1, seen, ""),
     )
     seen.delete(value)
     return sanitized
@@ -122,7 +132,12 @@ const sanitizeStateValue = (
   const sanitized: Record<string, unknown> = {}
   for (const [key, item] of entries) {
     if (["__proto__", "constructor", "prototype"].includes(key)) continue
-    sanitized[cleanText(key, 80)] = sanitizeStateValue(item, depth + 1, seen)
+    sanitized[cleanText(key, 80)] = sanitizeStateValue(
+      item,
+      depth + 1,
+      seen,
+      key,
+    )
   }
   seen.delete(value)
   return sanitized
