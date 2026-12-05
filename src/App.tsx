@@ -967,25 +967,7 @@ function SignIn({
 
   if (!role) {
     return (
-      <main
-        className="perklyn-entry"
-        onPointerMove={(event) => {
-          if (
-            window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-            !window.matchMedia("(pointer: fine)").matches
-          )
-            return
-          const rect = event.currentTarget.getBoundingClientRect()
-          event.currentTarget.style.setProperty(
-            "--pointer-x",
-            String((event.clientX - rect.left) / rect.width),
-          )
-          event.currentTarget.style.setProperty(
-            "--pointer-y",
-            String((event.clientY - rect.top) / rect.height),
-          )
-        }}
-      >
+      <main className="perklyn-entry">
         <div className="perklyn-entry-media" aria-hidden="true">
           <video
             src="/assets/perklyn-glass.mp4"
@@ -1032,7 +1014,6 @@ function SignIn({
             Loyalty, made for everyone
           </div>
           <h1>Every visit. More rewarding.</h1>
-          <span className="perklyn-entry-lens perklyn-liquid-glass" aria-hidden="true" />
           <div className="perklyn-entry-dock perklyn-liquid-glass">
             <div className="perklyn-entry-dock-copy">
               <small>Welcome to Perklyn</small>
