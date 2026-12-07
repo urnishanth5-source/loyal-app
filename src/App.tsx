@@ -63,6 +63,7 @@ type Business = {
   progress: number
   transactions?: Activity[]
   rfidCardNumber?: string
+  billingEnabled?: boolean
 }
 
 type Reward = {
@@ -3792,6 +3793,7 @@ function BusinessDashboard({
   const [showNfc, setShowNfc] = useState(false)
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
+  const [showBillingAccessNotice, setShowBillingAccessNotice] = useState(false)
   const [showFeatures, setShowFeatures] = useState(false)
   const featureIsland = useRef<HTMLDivElement>(null)
   const [broadcastTitle, setBroadcastTitle] = useState("")
@@ -3847,6 +3849,14 @@ function BusinessDashboard({
     )
   }).length
   const businessQrCode = `LH-BIZ-${merchant.id}`
+  const openBilling = () => {
+    setShowFeatures(false)
+    if (merchant.billingEnabled === false) {
+      setShowBillingAccessNotice(true)
+      return
+    }
+    setShowBilling(true)
+  }
 
   useEffect(() => {
     if (!showQr) return
@@ -3877,6 +3887,12 @@ function BusinessDashboard({
       document.removeEventListener("keydown", closeOnEscape)
     }
   }, [showFeatures])
+
+  useEffect(() => {
+    if (merchant.billingEnabled !== false || !showBilling) return
+    setShowBilling(false)
+    setShowBillingAccessNotice(true)
+  }, [merchant.billingEnabled, showBilling])
 
   useEffect(() => {
     if (!selectedId || !selected) return
@@ -4194,10 +4210,7 @@ function BusinessDashboard({
           </div>
           <div className="business-primary-actions" ref={featureIsland}>
             <Button
-              onClick={() => {
-                setShowFeatures(false)
-                setShowBilling(true)
-              }}
+              onClick={openBilling}
             >
               <Icon name="card" size={18} />
               Billing / POS
@@ -5158,6 +5171,70 @@ function BusinessDashboard({
           onDataChanged={syncNfcReporting}
         />
       )}
+      {showBillingAccessNotice && (
+        <div
+          className="modal-backdrop card-editor-backdrop"
+          onMouseDown={() => setShowBillingAccessNotice(false)}
+        >
+          <section
+            className="settings-dialog billing-access-dialog"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="page-kicker">Billing access</div>
+                <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
+                  Contact the service department
+                </div>
+                <p className="mt-2 text-sm text-[#84768c]">
+                  Billing / POS is not enabled for this business account. All
+                  other Perklyn features remain available.
+                </p>
+              </div>
+              <button
+                className="icon-button"
+                onClick={() => setShowBillingAccessNotice(false)}
+                aria-label="Close billing access message"
+              >
+                ×
+              </button>
+            </div>
+            <div className="support-options">
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.href = "tel:+917010113277"
+                }}
+              >
+                <i>
+                  <Icon name="phone" size={22} />
+                </i>
+                <span>
+                  <b>Call service department</b>
+                  <small>+91 7010113277</small>
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.href =
+                    "mailto:nishanth@perklyn.in?subject=Perklyn%20billing%20access"
+                }}
+              >
+                <i>
+                  <Icon name="card" size={22} />
+                </i>
+                <span>
+                  <b>Email service department</b>
+                  <small>nishanth@perklyn.in</small>
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       {showVerify && (
         <div
           className="modal-backdrop card-editor-backdrop"
@@ -5235,7 +5312,7 @@ function BusinessDashboard({
             label: "Billing / POS",
             description: "Create GST bills, accept payments, and award points",
             icon: "card",
-            onClick: () => setShowBilling(true),
+            onClick: openBilling,
           },
           {
             label: "RFID Cards",
@@ -6335,10 +6412,28 @@ function PerklynApp() {
     const syncBusinessActivity = async () => {
       try {
         const result = await apiRequest<{
-          state: { customers?: Customer[]; activities?: Activity[] } | null
+          state: {
+            businesses?: Business[]
+            customers?: Customer[]
+            activities?: Activity[]
+          } | null
         }>("/me")
+        const nextBusinesses = result.state?.businesses ?? []
         const nextCustomers = result.state?.customers ?? []
         const nextActivities = result.state?.activities ?? []
+        setBusinessList((current) =>
+          current.map((business) => {
+            const refreshed = nextBusinesses.find(
+              (item) => item.id === business.id,
+            )
+            return refreshed
+              ? {
+                  ...business,
+                  billingEnabled: refreshed.billingEnabled !== false,
+                }
+              : business
+          }),
+        )
         setCustomers((current) =>
           JSON.stringify(current) === JSON.stringify(nextCustomers)
             ? current

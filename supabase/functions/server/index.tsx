@@ -147,6 +147,7 @@ const businessStatus = async (businessId: number) =>
   (await kv.get(`business-status:${businessId}`)) ?? {
     businessId,
     paused: false,
+    billingEnabled: true,
   }
 
 const activeBusiness = async (businessId: number) => {
@@ -159,13 +160,18 @@ const activeBusiness = async (businessId: number) => {
 
 const partitionBusinessAccess = async (businesses: any[]) => {
   const checked = await Promise.all(
-    businesses.map(async (business: any) => ({
-      business,
-      paused: Boolean((await businessStatus(Number(business.id))).paused),
-    })),
+    businesses.map(async (business: any) => {
+      const status = await businessStatus(Number(business.id))
+      return { business, status, paused: Boolean(status.paused) }
+    }),
   )
   return {
-    active: checked.filter((item) => !item.paused).map((item) => item.business),
+    active: checked
+      .filter((item) => !item.paused)
+      .map((item) => ({
+        ...item.business,
+        billingEnabled: item.status.billingEnabled !== false,
+      })),
     paused: checked.filter((item) => item.paused).map((item) => item.business),
   }
 }
@@ -301,9 +307,22 @@ const indexBusinessMember = async (
   })
 }
 
-const ownedBusiness = async (businessId: number, userId: string) => {
+const billingAccessMessage =
+  "Billing access is disabled. Contact the Perklyn service department at +91 7010113277 or nishanth@perklyn.in."
+
+const ownedBusiness = async (
+  businessId: number,
+  userId: string,
+  capability?: "billing",
+) => {
   const business = await activeBusiness(businessId)
-  return business?._ownerId === userId ? business : null
+  if (business?._ownerId !== userId) return null
+  if (
+    capability === "billing" &&
+    (await businessStatus(businessId)).billingEnabled === false
+  )
+    return null
+  return business
 }
 
 const validNfcToken = (token: string) => /^[A-Za-z0-9_-]{43}$/.test(token)
@@ -794,6 +813,7 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
         ownerName: String(owner?.name ?? ""),
         ownerPhone: String(owner?.phone ?? ""),
         paused: Boolean(status.paused),
+        billingEnabled: status.billingEnabled !== false,
         pausedAt: status.pausedAt ?? null,
         updatedAt: status.updatedAt ?? null,
       }
@@ -929,10 +949,39 @@ app.put(`${prefix}/admin/businesses/:id/status`, async (c) => {
   const { paused } = await c.req.json()
   if (typeof paused !== "boolean")
     return c.json({ error: "Paused status must be true or false." }, 400)
+  const currentStatus = await businessStatus(businessId)
   const status = {
+    ...currentStatus,
     businessId,
     paused: Boolean(paused),
     pausedAt: paused ? new Date().toISOString() : null,
+    updatedAt: new Date().toISOString(),
+    updatedBy: session.phone,
+  }
+  await kv.set(`business-status:${businessId}`, status)
+  return c.json({ status })
+})
+
+app.put(`${prefix}/admin/businesses/:id/billing-access`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  const businessId = Number(c.req.param("id"))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0)
+    return c.json({ error: "Invalid business ID." }, 400)
+  const business = await kv.get(`business:${businessId}`)
+  if (!business) return c.json({ error: "Business ID was not found." }, 404)
+  const { billingEnabled } = await c.req.json()
+  if (typeof billingEnabled !== "boolean")
+    return c.json(
+      { error: "Billing access must be enabled or disabled." },
+      400,
+    )
+  const currentStatus = await businessStatus(businessId)
+  const status = {
+    ...currentStatus,
+    businessId,
+    billingEnabled,
+    billingUpdatedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     updatedBy: session.phone,
   }
@@ -1864,8 +1913,8 @@ app.get(`${prefix}/billing/settings`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const { data, error } = await adminClient()
     .from("billing_settings")
     .select("*")
@@ -1880,8 +1929,8 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const gstin = String(body.gstin ?? "")
     .trim()
     .toUpperCase()
@@ -2061,8 +2110,8 @@ app.get(`${prefix}/billing/catalog`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const query = String(c.req.query("query") ?? "").trim()
   const status = String(c.req.query("status") ?? "active")
   const offset = Math.max(0, Number(c.req.query("offset")) || 0)
@@ -2090,8 +2139,8 @@ app.delete(`${prefix}/billing/catalog`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   if (
     !(await checkRateLimit(
       "catalog-delete",
@@ -2208,8 +2257,8 @@ app.post(`${prefix}/billing/catalog`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   try {
     const { data, error } = await adminClient()
       .from("billing_catalog_items")
@@ -2235,8 +2284,8 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : []
   if (rows.length === 0)
     return c.json({ error: "Add at least one product to import." }, 400)
@@ -2465,8 +2514,8 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : []
   if (rows.length === 0)
     return c.json({ error: "Add at least one product to update." }, 400)
@@ -2577,8 +2626,8 @@ app.put(`${prefix}/billing/catalog/:id`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   try {
     const row = catalogRow(body, user.id, businessId, c.req.param("id"))
     const { data, error } = await adminClient()
@@ -2602,8 +2651,8 @@ app.get(`${prefix}/billing/customers`, async (c) => {
   const query = String(c.req.query("query") ?? "")
     .trim()
     .toLowerCase()
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const state = (await kv.get(`state:${user.id}`)) ?? {}
   const customers = (state.customers ?? [])
     .filter(
@@ -2630,8 +2679,8 @@ app.post(`${prefix}/billing/customers`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id)
-  if (!business) return c.json({ error: "You do not own this business." }, 403)
+  const business = await ownedBusiness(businessId, user.id, "billing")
+  if (!business) return c.json({ error: billingAccessMessage }, 403)
   const name = String(body.name ?? "")
     .trim()
     .slice(0, 120)
@@ -2714,8 +2763,8 @@ app.post(`${prefix}/billing/quote`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const { data: settings } = await adminClient()
     .from("billing_settings")
     .select("*")
@@ -2761,8 +2810,8 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
     return c.json({ error: "Too many billing requests. Try again later." }, 429)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id)
-  if (!business) return c.json({ error: "You do not own this business." }, 403)
+  const business = await ownedBusiness(businessId, user.id, "billing")
+  if (!business) return c.json({ error: billingAccessMessage }, 403)
   const { data: settings, error: settingsError } = await adminClient()
     .from("billing_settings")
     .select("*")
@@ -2934,8 +2983,8 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const query = String(c.req.query("query") ?? "")
     .replace(/[%(),]/g, "")
     .trim()
@@ -2957,8 +3006,8 @@ app.get(`${prefix}/billing/reports/sold`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
 
   const from = c.req.query("from")
   const to = c.req.query("to")
@@ -3059,8 +3108,8 @@ app.get(`${prefix}/billing/invoices/:id`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const [invoiceResult, itemsResult, paymentsResult, creditsResult] =
     await Promise.all([
       adminClient()
@@ -3098,8 +3147,8 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const [invoiceResult, itemsResult] = await Promise.all([
     adminClient()
       .from("billing_invoices")
@@ -3247,8 +3296,8 @@ app.delete(`${prefix}/billing/invoices/:id`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id)))
-    return c.json({ error: "You do not own this business." }, 403)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
   const { data, error } = await adminClient().rpc(
     "perklyn_delete_billing_invoice",
     {
@@ -3267,8 +3316,8 @@ app.post(`${prefix}/billing/invoices/:id/credit-notes`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id)
-  if (!business) return c.json({ error: "You do not own this business." }, 403)
+  const business = await ownedBusiness(businessId, user.id, "billing")
+  if (!business) return c.json({ error: billingAccessMessage }, 403)
   const { data: invoice, error: invoiceError } = await adminClient()
     .from("billing_invoices")
     .select("*")

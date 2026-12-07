@@ -3018,7 +3018,7 @@ button {
 
 .admin-business-list article {
   display: grid;
-  grid-template-columns: 9rem minmax(0, 1fr) auto 7rem;
+  grid-template-columns: 9rem minmax(0, 1fr) auto 9rem 7rem;
   align-items: center;
   gap: 1rem;
   padding: .9rem;
@@ -3096,6 +3096,18 @@ button {
 }
 
 .admin-business-list article > button.resume {
+  border-color: rgb(88 220 148 / 28%);
+  color: #c9ffe0;
+  background: rgb(47 199 116 / 12%);
+}
+
+.admin-business-list article > button.billing-on {
+  border-color: rgb(255 186 99 / 30%);
+  color: #ffe1b5;
+  background: rgb(255 159 67 / 11%);
+}
+
+.admin-business-list article > button.billing-off {
   border-color: rgb(88 220 148 / 28%);
   color: #c9ffe0;
   background: rgb(47 199 116 / 12%);
@@ -10394,6 +10406,16 @@ html[data-theme="dark"] .app-last-updated {
 }
 
 .admin-oddhours .admin-business-list article > button.resume {
+  color: #fff;
+  background: #15172e;
+}
+
+.admin-oddhours .admin-business-list article > button.billing-on {
+  color: #7a4b14;
+  background: rgb(255 211 139 / 28%);
+}
+
+.admin-oddhours .admin-business-list article > button.billing-off {
   color: #fff;
   background: #15172e;
 }

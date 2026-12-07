@@ -9,6 +9,7 @@ type AdminBusiness = {
   ownerName: string
   ownerPhone: string
   paused: boolean
+  billingEnabled: boolean
   pausedAt?: string | null
 }
 
@@ -185,6 +186,45 @@ export default function AdminPortal() {
         error instanceof Error
           ? error.message
           : "Unable to change business status.",
+      )
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const updateBillingAccess = async (business: AdminBusiness) => {
+    const billingEnabled = !business.billingEnabled
+    if (
+      !window.confirm(
+        `${billingEnabled ? "Enable" : "Disable"} billing access for business ID ${business.id} (${business.name})?`,
+      )
+    )
+      return
+    setUpdatingId(business.id)
+    setMessage("")
+    try {
+      await adminRequest(
+        `/admin/businesses/${business.id}/billing-access`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ billingEnabled }),
+        },
+      )
+      setBusinesses((items) =>
+        items.map((item) =>
+          item.id === business.id ? { ...item, billingEnabled } : item,
+        ),
+      )
+      setMessage(
+        `Billing access for business ID ${business.id} is now ${
+          billingEnabled ? "enabled" : "disabled"
+        }.`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to change billing access.",
       )
     } finally {
       setUpdatingId(null)
@@ -541,6 +581,19 @@ export default function AdminPortal() {
                 <span className="admin-status">
                   {business.paused ? "Paused" : "Active"}
                 </span>
+                <button
+                  className={
+                    business.billingEnabled ? "billing-on" : "billing-off"
+                  }
+                  disabled={updatingId === business.id}
+                  onClick={() => updateBillingAccess(business)}
+                >
+                  {updatingId === business.id
+                    ? "Updating…"
+                    : business.billingEnabled
+                      ? "Disable billing"
+                      : "Enable billing"}
+                </button>
                 <button
                   className={business.paused ? "resume" : "pause"}
                   disabled={updatingId === business.id}
