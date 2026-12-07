@@ -628,7 +628,7 @@ function OrganizationPage() {
 
   const openEmail = () => {
     window.location.href =
-      "mailto:urnishanth5@gmail.com?subject=Hello%20Perklyn"
+      "mailto:nishanth@perklyn.in?subject=Hello%20Perklyn"
   }
 
   const callFounder = () => {
@@ -853,7 +853,7 @@ function OrganizationPage() {
             <Icon name="arrow" size={18} />
             <span>
               <small>Email us</small>
-              urnishanth5@gmail.com
+              nishanth@perklyn.in
             </span>
           </Button>
           <Button variant="secondary" onClick={callFounder}>
@@ -1638,7 +1638,7 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
   }
   const emailSupport = () => {
     window.location.href =
-      "mailto:urnishanth22@gmail.com?subject=Perklyn%20support"
+      "mailto:nishanth@perklyn.in?subject=Perklyn%20support"
   }
   return (
     <div className="modal-backdrop card-editor-backdrop" onMouseDown={onClose}>
@@ -1678,7 +1678,7 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
             </i>
             <span>
               <b>Email customer care</b>
-              <small>urnishanth22@gmail.com</small>
+              <small>nishanth@perklyn.in</small>
               <em>Usually replies within one business day</em>
             </span>
             <Icon name="chevron" size={18} />
@@ -3935,6 +3935,8 @@ function BusinessDashboard({
         body: JSON.stringify({
           businessId: merchant.id,
           phone: selected.phone,
+          customerName: selected.name,
+          customerReward: selected.reward,
           delta: amount,
         }),
       })

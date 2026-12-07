@@ -1563,12 +1563,19 @@ app.post(`${prefix}/pending-membership`, async (c) => {
   const storedBusiness = await ownedBusiness(Number(business.id), user.id)
   if (!storedBusiness)
     return c.json({ error: "You do not own this business." }, 403)
-  await kv.set(`pending:${normalizePhone(customer.phone)}:${business.id}`, {
+  const membershipKey = `pending:${normalizePhone(customer.phone)}:${business.id}`
+  const existingMembership = await kv.get(membershipKey)
+  if (existingMembership && existingMembership.ownerId !== user.id)
+    return c.json(
+      { error: "This customer is already connected to another business owner." },
+      409,
+    )
+  await kv.set(membershipKey, {
     business: storedBusiness,
     ownerId: user.id,
     customerName: customer.name,
     phone: customer.phone,
-    points: customer.points ?? 0,
+    points: existingMembership?.points ?? customer.points ?? 0,
     reward: customer.reward ?? "Welcome reward",
     updatedAt: new Date().toISOString(),
   })
@@ -1592,26 +1599,63 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       { error: "Too many point updates. Wait a moment and try again." },
       429,
     )
-  const { businessId, phone, delta } = await c.req.json()
+  const {
+    businessId,
+    phone,
+    customerName = "",
+    customerReward = "",
+    delta,
+  } = await c.req.json()
   const amount = Number(delta)
   if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1_000_000)
     return c.json({ error: "Enter a valid point amount." }, 400)
-  const business = await ownedBusiness(Number(businessId), user.id)
+  const normalizedPhone = normalizePhone(String(phone))
+  if (normalizedPhone.length < 7 || normalizedPhone.length > 15)
+    return c.json({ error: "Enter a valid customer phone number." }, 400)
+  const numericBusinessId = Number(businessId)
+  const business = await ownedBusiness(numericBusinessId, user.id)
   if (!business) return c.json({ error: "You do not own this business." }, 403)
-  const membershipKey = `pending:${normalizePhone(phone)}:${businessId}`
-  const membership = await kv.get(membershipKey)
-  if (!membership || membership.ownerId !== user.id)
+  const membershipKey = `pending:${normalizedPhone}:${numericBusinessId}`
+  const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
+  const storedCustomer = (ownerState.customers ?? []).find(
+    (customer: any) => normalizePhone(customer.phone) === normalizedPhone,
+  )
+  const customerLogin = await resolveCustomerUser(String(phone))
+  let membership = await kv.get(membershipKey)
+  if (membership && membership.ownerId !== user.id)
     return c.json(
       { error: "This customer is not connected to your business." },
-      404,
+      403,
     )
+  if (!membership) {
+    membership = {
+      business,
+      ownerId: user.id,
+      customerName:
+        cleanText(customerName, 120) ||
+        cleanText(storedCustomer?.name, 120) ||
+        "Perklyn member",
+      phone: String(phone).trim(),
+      points: 0,
+      reward:
+        cleanText(customerReward, 160) ||
+        cleanText(storedCustomer?.reward, 160) ||
+        "Welcome reward",
+      updatedAt: new Date().toISOString(),
+    }
+    await indexBusinessMember(
+      numericBusinessId,
+      { phone: membership.phone, name: membership.customerName },
+      customerLogin?.userId,
+    )
+  }
   const balance = Math.max(0, Number(membership.points ?? 0) + amount)
   membership.points = balance
   membership.updatedAt = new Date().toISOString()
   await kv.set(membershipKey, membership)
   const transaction = {
     id: crypto.randomUUID(),
-    businessId,
+    businessId: numericBusinessId,
     customerName: membership.customerName,
     phone: membership.phone,
     type: amount > 0 ? "issued" : "adjusted",
@@ -1622,18 +1666,16 @@ app.post(`${prefix}/adjust-points`, async (c) => {
     occurredAt: new Date().toISOString(),
   }
   await kv.set(
-    `audit:${businessId}:${Date.now()}:${transaction.id}`,
+    `audit:${numericBusinessId}:${Date.now()}:${transaction.id}`,
     transaction,
   )
-  const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
   ownerState.customers = (ownerState.customers ?? []).map((customer: any) =>
-    normalizePhone(customer.phone) === normalizePhone(phone)
+    normalizePhone(customer.phone) === normalizedPhone
       ? { ...customer, points: balance }
       : customer,
   )
   ownerState.activities = [transaction, ...(ownerState.activities ?? [])]
   await kv.set(`state:${user.id}`, ownerState)
-  const customerLogin = await resolveCustomerUser(phone)
   if (customerLogin) {
     background(
       dispatchNotification(customerLogin.userId, "customer", {
@@ -1646,7 +1688,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
         body: `${Math.abs(amount).toLocaleString()} points ${
           amount > 0 ? "added" : "deducted"
         }. New balance: ${balance.toLocaleString()} points.`,
-        businessId: Number(businessId),
+        businessId: numericBusinessId,
         businessName: business.name,
         data: { balance, delta: amount },
       }),
