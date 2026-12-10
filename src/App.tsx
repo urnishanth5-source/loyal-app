@@ -747,7 +747,9 @@ function DeleteAccountRequestPage() {
   )
   const [registeredContact, setRegisteredContact] = useState("")
   const [note, setNote] = useState("")
-  const [emailOpened, setEmailOpened] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [requestMessage, setRequestMessage] = useState("")
+  const [requestSent, setRequestSent] = useState(false)
 
   useEffect(() => {
     const previousTitle = document.title
@@ -757,26 +759,32 @@ function DeleteAccountRequestPage() {
     }
   }, [])
 
-  const openDeletionEmail = (event: FormEvent) => {
+  const submitDeletionRequest = async (event: FormEvent) => {
     event.preventDefault()
-    const subject = `Perklyn ${accountType} account deletion request`
-    const body = [
-      "Hello Perklyn Support,",
-      "",
-      `I am requesting deletion of my ${accountType} account.`,
-      `Registered email or phone: ${registeredContact.trim()}`,
-      note.trim() ? `Additional details: ${note.trim()}` : "",
-      "",
-      "I understand that Perklyn will verify account ownership before deleting the account and associated data.",
-      "",
-      "Thank you.",
-    ]
-      .filter((line) => line !== "")
-      .join("\n")
-    setEmailOpened(true)
-    window.location.href = `mailto:nishanth@perklyn.in?subject=${encodeURIComponent(
-      subject,
-    )}&body=${encodeURIComponent(body)}`
+    setSubmitting(true)
+    setRequestMessage("")
+    try {
+      await apiRequest("/account-deletion-request", {
+        method: "POST",
+        body: JSON.stringify({
+          accountType,
+          registeredContact: registeredContact.trim(),
+          note: note.trim(),
+        }),
+      })
+      setRequestSent(true)
+      setRequestMessage(
+        "Your deletion request was sent to Perklyn Support. We will contact you to verify account ownership.",
+      )
+    } catch (error) {
+      setRequestMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to send the deletion request.",
+      )
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -811,7 +819,7 @@ function DeleteAccountRequestPage() {
             </span>
           </div>
         </div>
-        <form className="delete-account-card" onSubmit={openDeletionEmail}>
+        <form className="delete-account-card" onSubmit={submitDeletionRequest}>
           <div>
             <span>Deletion request</span>
             <b>Tell us which account to remove</b>
@@ -848,18 +856,26 @@ function DeleteAccountRequestPage() {
           <div className="delete-account-warning">
             <Icon name="check" size={18} />
             <p>
-              Your information is placed into an email on your device. This
-              form does not save or transmit it through the Perklyn website.
+              Your request is emailed securely to Perklyn Support and is not
+              added to the Perklyn account database.
             </p>
           </div>
-          <Button type="submit">
-            Open deletion request email
+          <Button type="submit" disabled={submitting || requestSent}>
+            {submitting
+              ? "Sending request…"
+              : requestSent
+                ? "Request sent"
+                : "Send deletion request"}
             <Icon name="arrow" size={18} />
           </Button>
-          {emailOpened && (
-            <p className="delete-account-help" role="status">
-              Your email app should now be open. Review the message and press
-              Send to submit your request.
+          {requestMessage && (
+            <p
+              className={`delete-account-help ${
+                requestSent ? "is-success" : "is-error"
+              }`}
+              role="status"
+            >
+              {requestMessage}
             </p>
           )}
           <p className="delete-account-help">

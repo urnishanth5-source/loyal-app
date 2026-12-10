@@ -559,6 +559,80 @@ const sendWelcomeEmail = async ({
   }
 }
 
+const sendAccountDeletionRequest = async ({
+  accountType,
+  registeredContact,
+  note,
+}: {
+  accountType: "customer" | "business"
+  registeredContact: string
+  note: string
+}) => {
+  const apiKey = Deno.env.get("RESEND_API_KEY")?.trim()
+  const from =
+    Deno.env.get("RESEND_FROM_EMAIL")?.trim() ||
+    "Perklyn <welcome@perklyn.in>"
+  if (!apiKey)
+    throw new Error(
+      "Account deletion email is not configured. Email nishanth@perklyn.in directly.",
+    )
+  const subject = `Perklyn ${accountType} account deletion request`
+  const text = [
+    "A new Perklyn account deletion request was submitted.",
+    "",
+    `Account type: ${accountType}`,
+    `Registered email or phone: ${registeredContact}`,
+    note ? `Additional details: ${note}` : "",
+    "",
+    "Verify account ownership before deleting any account or associated data.",
+  ]
+    .filter(Boolean)
+    .join("\n")
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from,
+      to: ["nishanth@perklyn.in"],
+      reply_to: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(registeredContact)
+        ? registeredContact
+        : "nishanth@perklyn.in",
+      subject,
+      text,
+      html: `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:32px;background:#f7f3ff;font-family:Arial,sans-serif;color:#28143f">
+    <div style="max-width:620px;margin:0 auto;padding:30px;border:1px solid #eadcff;border-radius:20px;background:#fff">
+      <div style="color:#7b23c7;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase">Perklyn privacy request</div>
+      <h1 style="margin:12px 0 24px;font-size:28px">Account deletion request</h1>
+      <p><strong>Account type:</strong> ${escapeHtml(accountType)}</p>
+      <p><strong>Registered email or phone:</strong> ${escapeHtml(registeredContact)}</p>
+      ${
+        note
+          ? `<p><strong>Additional details:</strong><br>${escapeHtml(note).replace(/\n/g, "<br>")}</p>`
+          : ""
+      }
+      <p style="margin-top:28px;padding:16px;border-radius:12px;background:#fff5f7;color:#713348">Verify account ownership before deleting any account or associated data.</p>
+    </div>
+  </body>
+</html>`,
+    }),
+  })
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}))
+    console.error("Account deletion email delivery failed", {
+      status: response.status,
+      message: cleanText(result?.message ?? result?.error?.message, 200),
+    })
+    throw new Error(
+      "The deletion request could not be emailed right now. Email nishanth@perklyn.in directly.",
+    )
+  }
+}
+
 const indexBusinessMember = async (
   businessId: number,
   customer: {
@@ -1010,6 +1084,48 @@ app.onError((error: any, c) => {
 })
 
 app.get(`${prefix}/health`, (c) => c.json({ status: "ok" }))
+
+app.post(`${prefix}/account-deletion-request`, async (c) => {
+  if (
+    !(await checkRateLimit(
+      "account-deletion-request",
+      requestIdentifier(c),
+      3,
+      60 * 60 * 1000,
+    ))
+  )
+    return c.json(
+      { error: "Too many deletion requests. Try again later." },
+      429,
+    )
+  try {
+    const body = await c.req.json()
+    const accountType =
+      body.accountType === "business" ? "business" : "customer"
+    const registeredContact = cleanText(body.registeredContact, 160)
+    const note = cleanText(body.note, 1000)
+    if (registeredContact.length < 3)
+      return c.json(
+        { error: "Enter the email or phone registered to your account." },
+        400,
+      )
+    await sendAccountDeletionRequest({
+      accountType,
+      registeredContact,
+      note,
+    })
+    return c.json({ submitted: true }, 202)
+  } catch (error: any) {
+    return c.json(
+      {
+        error:
+          error?.message ??
+          "The deletion request could not be submitted. Try again.",
+      },
+      503,
+    )
+  }
+})
 
 app.post(`${prefix}/admin/login`, async (c) => {
   const { phone = "", password = "" } = await c.req.json()
