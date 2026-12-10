@@ -106,7 +106,9 @@ const sanitizeStateValue = (
     if (fieldName === "logo" && value.startsWith("data:image/")) {
       if (value.length > 100_000)
         throw new Error("The business logo is too large.")
-      return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+      return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(
+        value,
+      )
         ? value
         : "/perklyn-logo.svg"
     }
@@ -288,9 +290,115 @@ const background = (promise: Promise<unknown>) => {
   else promise.catch(() => {})
 }
 
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;")
+
+const sendWelcomeEmail = async ({
+  userId,
+  name,
+  email,
+  role,
+}: {
+  userId: string
+  name: string
+  email: string
+  role: string
+}) => {
+  const deliveryKey = `welcome-email:${userId}`
+  try {
+    if (await kv.get(deliveryKey)) return
+
+    const apiKey = Deno.env.get("RESEND_API_KEY")?.trim()
+    const from =
+      Deno.env.get("RESEND_FROM_EMAIL")?.trim() ||
+      "Perklyn <welcome@perklyn.in>"
+    if (!apiKey) {
+      console.error("Welcome email skipped: RESEND_API_KEY is not configured.")
+      return
+    }
+
+    const safeName = escapeHtml(name)
+    const safeEmail = escapeHtml(email)
+    const accountLabel = role === "business" ? "business" : "customer"
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: [email],
+        reply_to: "nishanth@perklyn.in",
+        subject: "Welcome to Perklyn",
+        text: `Hi ${name},\n\nWelcome to Perklyn. Your ${accountLabel} account has been created successfully with ${email}.\n\nYou can now sign in securely and start using Perklyn.\n\nIf you did not create this account, contact nishanth@perklyn.in.\n\nPerklyn\nEvery visit. More rewarding.`,
+        html: `<!doctype html>
+<html lang="en">
+  <body style="margin:0;background:#f7f3ff;font-family:Arial,sans-serif;color:#15172e">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7f3ff;padding:32px 16px">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;overflow:hidden;border:1px solid #eadcff;border-radius:24px;background:#ffffff;box-shadow:0 20px 50px rgba(76,29,149,.12)">
+            <tr>
+              <td style="padding:32px;background:linear-gradient(135deg,#43206f,#7c2ae8 58%,#ff4fa3);color:#ffffff">
+                <div style="font-size:13px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;opacity:.8">Perklyn</div>
+                <h1 style="margin:14px 0 0;font-size:36px;line-height:1.05;letter-spacing:-.04em">Welcome to more rewarding visits.</h1>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:32px">
+                <p style="margin:0 0 18px;font-size:18px;line-height:1.6">Hi <strong>${safeName}</strong>,</p>
+                <p style="margin:0 0 22px;color:#555873;font-size:15px;line-height:1.7">Your Perklyn ${accountLabel} account has been created successfully. You can now sign in securely and start using your loyalty experience.</p>
+                <div style="margin:0 0 24px;padding:16px 18px;border:1px solid #eadcff;border-radius:14px;background:#faf7ff">
+                  <div style="margin-bottom:6px;color:#7a6d89;font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase">Registered email</div>
+                  <div style="font-size:15px;font-weight:700">${safeEmail}</div>
+                </div>
+                <a href="https://www.perklyn.in" style="display:inline-block;padding:13px 20px;border-radius:999px;background:#15172e;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none">Open Perklyn</a>
+                <p style="margin:28px 0 0;color:#77758a;font-size:12px;line-height:1.6">If you did not create this account, contact <a href="mailto:nishanth@perklyn.in" style="color:#6930b8">nishanth@perklyn.in</a>.</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:20px 32px;border-top:1px solid #f0e8fa;color:#8a8294;font-size:11px">Perklyn · Every visit. More rewarding.</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`,
+      }),
+    })
+
+    if (!response.ok) {
+      console.error(
+        `Welcome email failed with Resend status ${response.status}.`,
+      )
+      return
+    }
+    const result = await response.json().catch(() => ({}))
+    await kv.set(deliveryKey, {
+      messageId: result.id ?? null,
+      sentAt: new Date().toISOString(),
+    })
+  } catch (error) {
+    console.error(
+      "Welcome email delivery failed without affecting account creation.",
+      error instanceof Error ? error.message : "Unknown email error",
+    )
+  }
+}
+
 const indexBusinessMember = async (
   businessId: number,
-  customer: { phone: string; name?: string },
+  customer: {
+    phone: string
+    name?: string
+  },
   customerUserId?: string,
 ) => {
   const normalizedPhone = normalizePhone(customer.phone)
@@ -853,9 +961,7 @@ app.get(`${prefix}/admin/customers`, async (c) => {
   customers.sort(
     (left: any, right: any) =>
       right.inactiveDays - left.inactiveDays ||
-      String(right.createdAt ?? "").localeCompare(
-        String(left.createdAt ?? ""),
-      ),
+      String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? "")),
   )
   return c.json({ customers })
 })
@@ -972,10 +1078,7 @@ app.put(`${prefix}/admin/businesses/:id/billing-access`, async (c) => {
   if (!business) return c.json({ error: "Business ID was not found." }, 404)
   const { billingEnabled } = await c.req.json()
   if (typeof billingEnabled !== "boolean")
-    return c.json(
-      { error: "Billing access must be enabled or disabled." },
-      400,
-    )
+    return c.json({ error: "Billing access must be enabled or disabled." }, 400)
   const currentStatus = await businessStatus(businessId)
   const status = {
     ...currentStatus,
@@ -1134,6 +1237,14 @@ app.post(`${prefix}/signup`, async (c) => {
           updatedAt: new Date().toISOString(),
         },
       ],
+    )
+    background(
+      sendWelcomeEmail({
+        userId: data.user.id,
+        name: cleanName,
+        email: normalizedEmail,
+        role: cleanRole,
+      }),
     )
     return c.json({ profile })
   } catch {
@@ -1616,7 +1727,9 @@ app.post(`${prefix}/pending-membership`, async (c) => {
   const existingMembership = await kv.get(membershipKey)
   if (existingMembership && existingMembership.ownerId !== user.id)
     return c.json(
-      { error: "This customer is already connected to another business owner." },
+      {
+        error: "This customer is already connected to another business owner.",
+      },
       409,
     )
   await kv.set(membershipKey, {
@@ -1698,7 +1811,15 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       customerLogin?.userId,
     )
   }
-  const balance = Math.max(0, Number(membership.points ?? 0) + amount)
+  const currentBalance = Math.max(0, Number(membership.points ?? 0))
+  if (amount < 0 && Math.abs(amount) > currentBalance)
+    return c.json(
+      {
+        error: `You can reduce up to ${currentBalance.toLocaleString()} points.`,
+      },
+      400,
+    )
+  const balance = currentBalance + amount
   membership.points = balance
   membership.updatedAt = new Date().toISOString()
   await kv.set(membershipKey, membership)
@@ -1895,6 +2016,8 @@ const catalogResponse = (row: any) => ({
   hsnSac: row.hsn_sac,
   unit: row.unit,
   pricePaise: Number(row.price_paise),
+  costPricePaise:
+    row.cost_price_paise == null ? null : Number(row.cost_price_paise),
   gstRateBps: Number(row.gst_rate_bps),
   priceIncludesTax: Boolean(row.price_includes_tax),
   stockQuantity: row.stock_quantity == null ? null : Number(row.stock_quantity),
@@ -2045,10 +2168,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
     ),
     textSizePt: boundedBarcodeNumber(rawBarcodeLabel.textSizePt, 8, 6, 16),
     showBusinessName: rawBarcodeLabel.showBusinessName !== false,
-    businessName: cleanText(
-      rawBarcodeLabel.businessName || body.legalName,
-      80,
-    ),
+    businessName: cleanText(rawBarcodeLabel.businessName || body.legalName, 80),
     showBarcodeValue: rawBarcodeLabel.showBarcodeValue !== false,
     showName: rawBarcodeLabel.showName !== false,
     showPrice: rawBarcodeLabel.showPrice === true,
@@ -2227,6 +2347,10 @@ const catalogRow = (
       .trim()
       .slice(0, 24),
     price_paise: normalizeMoney(body.pricePaise),
+    cost_price_paise:
+      body.costPricePaise === null || body.costPricePaise === ""
+        ? null
+        : normalizeMoney(body.costPricePaise),
     gst_rate_bps: gstRateBps,
     price_includes_tax: body.priceIncludesTax !== false,
     stock_quantity:
@@ -2324,7 +2448,10 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
     const seenBarcodes = new Set<string>()
     const seenSkus = new Set<string>()
     const errors: any[] = []
-    const validRows: { input: any; row: any }[] = []
+    const validRows: {
+      input: any
+      row: any
+    }[] = []
 
     rows.forEach((input: any) => {
       const barcode = String(input?.item?.barcode ?? "").trim()
@@ -2542,7 +2669,10 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
 
     const errors: any[] = []
     const seenIds = new Set<string>()
-    const validRows: { input: any; row: any }[] = []
+    const validRows: {
+      input: any
+      row: any
+    }[] = []
     rows.forEach((input: any) => {
       const itemId = String(input?.itemId ?? "").trim()
       const rowErrors: string[] = []
@@ -2553,12 +2683,7 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
         rowErrors.push("Item ID is duplicated in this workbook.")
       if (itemId) seenIds.add(itemId)
       try {
-        const row = catalogRow(
-          input?.item ?? {},
-          user.id,
-          businessId,
-          itemId,
-        )
+        const row = catalogRow(input?.item ?? {}, user.id, businessId, itemId)
         if (rowErrors.length === 0) validRows.push({ input, row })
       } catch (error: any) {
         rowErrors.push(error?.message ?? "Invalid catalog item.")
@@ -2801,6 +2926,478 @@ const invoiceSummaryResponse = (row: any) => ({
   pointsAwarded: Number(row.points_awarded),
   pointsReversed: Number(row.points_reversed),
   createdAt: row.created_at,
+})
+
+const accountingAccountNames: Record<string, string> = {
+  CASH: "Cash",
+  BANK: "Bank",
+  UPI: "UPI",
+  CARD: "Card clearing",
+  INVENTORY: "Stock on hand",
+  INPUT_CGST: "Input CGST",
+  INPUT_SGST: "Input SGST",
+  INPUT_IGST: "Input IGST",
+  OUTPUT_CGST: "Output CGST",
+  OUTPUT_SGST: "Output SGST",
+  OUTPUT_IGST: "Output IGST",
+  OWNER_CAPITAL: "Owner capital",
+  OWNER_DRAWINGS: "Owner withdrawals",
+  SALES: "Sales",
+  OTHER_INCOME: "Other income",
+  PURCHASES: "Purchases",
+  EXPENSE_GENERAL: "General expense",
+  EXPENSE_RENT: "Rent",
+  EXPENSE_SALARY: "Salary and wages",
+  EXPENSE_UTILITIES: "Utilities",
+  EXPENSE_TRANSPORT: "Transport",
+  EXPENSE_MARKETING: "Marketing",
+  EXPENSE_OTHER: "Other expense",
+}
+const accountingPaymentAccounts = new Set(["CASH", "BANK", "UPI", "CARD"])
+const accountingExpenseAccounts = new Set([
+  "EXPENSE_GENERAL",
+  "EXPENSE_RENT",
+  "EXPENSE_SALARY",
+  "EXPENSE_UTILITIES",
+  "EXPENSE_TRANSPORT",
+  "EXPENSE_MARKETING",
+  "EXPENSE_OTHER",
+])
+const accountingLine = (
+  accountCode: string,
+  debitPaise = 0,
+  creditPaise = 0,
+) => ({ accountCode, debitPaise, creditPaise })
+const accountingManualEntryResponse = (row: any) => ({
+  id: row.id,
+  entryDate: row.entry_date,
+  entryType: row.entry_type,
+  description: row.description,
+  reference: row.reference ?? "",
+  sourceType: row.source_type,
+  sourceId: row.source_id ?? "",
+  replacesEntryId: row.replaces_entry_id ?? null,
+  voidedAt: row.voided_at ?? null,
+  voidReason: row.void_reason ?? "",
+  createdAt: row.created_at,
+  lines: (row.accounting_journal_lines ?? []).map((line: any) =>
+    accountingLine(
+      line.account_code,
+      Number(line.debit_paise),
+      Number(line.credit_paise),
+    ),
+  ),
+})
+const accountingEntryTotal = (lines: any[]) =>
+  lines.reduce(
+    (total, line) => total + Math.max(0, Number(line.debitPaise) || 0),
+    0,
+  )
+
+const accountingEntryFromBody = (body: any) => {
+  const entryType = String(body.entryType ?? "")
+  const amountPaise = normalizeMoney(body.amountPaise)
+  if (amountPaise <= 0) throw new Error("Enter an amount greater than zero.")
+  const paymentAccount = String(body.paymentAccount ?? "")
+  if (!accountingPaymentAccounts.has(paymentAccount))
+    throw new Error("Choose a valid payment account.")
+  const description = cleanText(body.description, 180)
+  if (!description) throw new Error("Add a short description.")
+  const lines: any[] = []
+  if (entryType === "expense" || entryType === "purchase") {
+    const gstRateBps = validGstRates.has(Number(body.gstRateBps))
+      ? Number(body.gstRateBps)
+      : 0
+    const taxMode = ["local", "interstate"].includes(body.taxMode)
+      ? body.taxMode
+      : "none"
+    const basePaise =
+      gstRateBps > 0 && taxMode !== "none"
+        ? Math.round((amountPaise * 10000) / (10000 + gstRateBps))
+        : amountPaise
+    const taxPaise = amountPaise - basePaise
+    const debitAccount =
+      entryType === "purchase"
+        ? "PURCHASES"
+        : accountingExpenseAccounts.has(String(body.categoryAccount))
+          ? String(body.categoryAccount)
+          : "EXPENSE_GENERAL"
+    lines.push(accountingLine(debitAccount, basePaise, 0))
+    if (taxPaise > 0 && taxMode === "interstate") {
+      lines.push(accountingLine("INPUT_IGST", taxPaise, 0))
+    } else if (taxPaise > 0) {
+      const cgst = Math.floor(taxPaise / 2)
+      lines.push(accountingLine("INPUT_CGST", cgst, 0))
+      lines.push(accountingLine("INPUT_SGST", taxPaise - cgst, 0))
+    }
+    lines.push(accountingLine(paymentAccount, 0, amountPaise))
+  } else if (entryType === "capital") {
+    lines.push(
+      accountingLine(paymentAccount, amountPaise, 0),
+      accountingLine("OWNER_CAPITAL", 0, amountPaise),
+    )
+  } else if (entryType === "withdrawal") {
+    lines.push(
+      accountingLine("OWNER_DRAWINGS", amountPaise, 0),
+      accountingLine(paymentAccount, 0, amountPaise),
+    )
+  } else if (entryType === "other_income") {
+    lines.push(
+      accountingLine(paymentAccount, amountPaise, 0),
+      accountingLine("OTHER_INCOME", 0, amountPaise),
+    )
+  } else if (entryType === "transfer") {
+    const destinationAccount = String(body.destinationAccount ?? "")
+    if (
+      !accountingPaymentAccounts.has(destinationAccount) ||
+      destinationAccount === paymentAccount
+    )
+      throw new Error("Choose two different payment accounts.")
+    lines.push(
+      accountingLine(destinationAccount, amountPaise, 0),
+      accountingLine(paymentAccount, 0, amountPaise),
+    )
+  } else {
+    throw new Error("Choose a valid accounting entry type.")
+  }
+  return {
+    entryType,
+    entryDate: String(body.entryDate ?? "").slice(0, 10),
+    description,
+    reference: cleanText(body.reference, 100),
+    lines,
+  }
+}
+
+app.get(`${prefix}/billing/accounts`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.query("businessId"))
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+
+  const [profileResult, catalogResult] = await Promise.all([
+    adminClient()
+      .from("accounting_profiles")
+      .select("*")
+      .eq("business_id", businessId)
+      .maybeSingle(),
+    adminClient()
+      .from("billing_catalog_items")
+      .select("id,name,stock_quantity,price_paise,cost_price_paise")
+      .eq("business_id", businessId)
+      .eq("item_type", "product"),
+  ])
+  if (profileResult.error) throw profileResult.error
+  if (catalogResult.error) throw catalogResult.error
+  const inventory = (catalogResult.data ?? []).reduce(
+    (summary: any, item: any) => {
+      const quantity = Math.max(0, Number(item.stock_quantity ?? 0))
+      if (quantity <= 0) return summary
+      summary.sellingEstimatePaise += Math.round(
+        quantity * Number(item.price_paise ?? 0),
+      )
+      if (item.cost_price_paise == null) {
+        summary.missingCostCount += 1
+      } else {
+        summary.costValuePaise += Math.round(
+          quantity * Number(item.cost_price_paise),
+        )
+      }
+      summary.stockedItemCount += 1
+      return summary
+    },
+    {
+      stockedItemCount: 0,
+      missingCostCount: 0,
+      costValuePaise: 0,
+      sellingEstimatePaise: 0,
+    },
+  )
+  const profile = profileResult.data
+  if (!profile) {
+    const { data: earliestInvoice } = await adminClient()
+      .from("billing_invoices")
+      .select("created_at")
+      .eq("business_id", businessId)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle()
+    return c.json({
+      profile: null,
+      inventory,
+      accountNames: accountingAccountNames,
+      entries: [],
+      earliestInvoiceDate: earliestInvoice?.created_at
+        ? String(earliestInvoice.created_at).slice(0, 10)
+        : null,
+    })
+  }
+
+  const [manualResult, invoiceResult, creditResult] = await Promise.all([
+    adminClient()
+      .from("accounting_journal_entries")
+      .select("*,accounting_journal_lines(*)")
+      .eq("business_id", businessId)
+      .order("entry_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(2000),
+    adminClient()
+      .from("billing_invoices")
+      .select("*,billing_payments(*)")
+      .eq("business_id", businessId)
+      .gte("created_at", `${profile.started_at}T00:00:00.000Z`)
+      .order("created_at", { ascending: false })
+      .limit(5000),
+    adminClient()
+      .from("billing_credit_notes")
+      .select("*")
+      .eq("business_id", businessId)
+      .gte("created_at", `${profile.started_at}T00:00:00.000Z`)
+      .order("created_at", { ascending: false })
+      .limit(5000),
+  ])
+  if (manualResult.error) throw manualResult.error
+  if (invoiceResult.error) throw invoiceResult.error
+  if (creditResult.error) throw creditResult.error
+
+  const manualEntries = (manualResult.data ?? []).map(
+    accountingManualEntryResponse,
+  )
+  const invoiceEntries = (invoiceResult.data ?? []).map((invoice: any) => {
+    const lines = (invoice.billing_payments ?? []).map((payment: any) =>
+      accountingLine(
+        String(payment.payment_mode).toUpperCase(),
+        Number(payment.amount_paise),
+        0,
+      ),
+    )
+    lines.push(accountingLine("SALES", 0, Number(invoice.taxable_paise)))
+    if (Number(invoice.cgst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_CGST", 0, Number(invoice.cgst_paise)))
+    if (Number(invoice.sgst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_SGST", 0, Number(invoice.sgst_paise)))
+    if (Number(invoice.igst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_IGST", 0, Number(invoice.igst_paise)))
+    return {
+      id: `invoice:${invoice.id}`,
+      entryDate: String(invoice.created_at).slice(0, 10),
+      entryType: "sale",
+      description: `Sale ${invoice.invoice_number}`,
+      reference: invoice.customer_name ?? "",
+      sourceType: "invoice",
+      sourceId: invoice.id,
+      voidedAt: null,
+      createdAt: invoice.created_at,
+      lines,
+    }
+  })
+  const creditEntries = (creditResult.data ?? []).map((credit: any) => {
+    const lines = [
+      accountingLine("SALES", Number(credit.taxable_paise), 0),
+      accountingLine(
+        String(credit.refund_mode).toUpperCase(),
+        0,
+        Number(credit.total_paise),
+      ),
+    ]
+    if (Number(credit.cgst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_CGST", Number(credit.cgst_paise), 0))
+    if (Number(credit.sgst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_SGST", Number(credit.sgst_paise), 0))
+    if (Number(credit.igst_paise) > 0)
+      lines.push(accountingLine("OUTPUT_IGST", Number(credit.igst_paise), 0))
+    return {
+      id: `credit:${credit.id}`,
+      entryDate: String(credit.created_at).slice(0, 10),
+      entryType: "refund",
+      description: `Refund ${credit.credit_note_number}`,
+      reference: credit.reason,
+      sourceType: "credit_note",
+      sourceId: credit.id,
+      voidedAt: null,
+      createdAt: credit.created_at,
+      lines,
+    }
+  })
+  const entries = [...manualEntries, ...invoiceEntries, ...creditEntries].sort(
+    (left: any, right: any) =>
+      String(right.entryDate).localeCompare(String(left.entryDate)) ||
+      String(right.createdAt).localeCompare(String(left.createdAt)),
+  )
+  return c.json({
+    profile: {
+      businessId,
+      startedAt: profile.started_at,
+      openingStockPaise: Number(profile.opening_stock_paise),
+    },
+    inventory,
+    accountNames: accountingAccountNames,
+    entries,
+  })
+})
+
+app.post(`${prefix}/billing/accounts/setup`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  const startedAt = String(body.startedAt ?? "").slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startedAt))
+    return c.json({ error: "Choose a valid accounts start date." }, 400)
+  if (startedAt > new Date().toISOString().slice(0, 10))
+    return c.json({ error: "Accounts cannot start in the future." }, 400)
+  const openingStockPaise = normalizeMoney(body.openingStockPaise)
+  const openingBalances = [
+    ["CASH", normalizeMoney(body.openingCashPaise)],
+    ["BANK", normalizeMoney(body.openingBankPaise)],
+    ["UPI", normalizeMoney(body.openingUpiPaise)],
+    ["CARD", normalizeMoney(body.openingCardPaise)],
+    ["INVENTORY", openingStockPaise],
+  ] as const
+  const totalOpening = openingBalances.reduce(
+    (sum, [, amount]) => sum + amount,
+    0,
+  )
+  const { data: existing } = await adminClient()
+    .from("accounting_profiles")
+    .select("business_id")
+    .eq("business_id", businessId)
+    .maybeSingle()
+  if (existing)
+    return c.json(
+      { error: "Accounts are already set up for this business." },
+      409,
+    )
+  const { error: profileError } = await adminClient()
+    .from("accounting_profiles")
+    .insert({
+      business_id: businessId,
+      owner_user_id: user.id,
+      started_at: startedAt,
+      opening_stock_paise: openingStockPaise,
+    })
+  if (profileError) throw profileError
+  if (totalOpening > 0) {
+    const lines: {
+      account_code: string
+      debit_paise: number
+      credit_paise: number
+    }[] = openingBalances
+      .filter(([, amount]) => amount > 0)
+      .map(([account, amount]) => ({
+        account_code: account,
+        debit_paise: amount,
+        credit_paise: 0,
+      }))
+    lines.push({
+      account_code: "OWNER_CAPITAL",
+      debit_paise: 0,
+      credit_paise: totalOpening,
+    })
+    const { error } = await adminClient().rpc("perklyn_post_accounting_entry", {
+      p_entry: {
+        id: crypto.randomUUID(),
+        business_id: businessId,
+        owner_user_id: user.id,
+        entry_date: startedAt,
+        entry_type: "opening",
+        description: "Opening balances",
+        source_type: "opening",
+        source_id: String(businessId),
+      },
+      p_lines: lines,
+    })
+    if (error) {
+      await adminClient()
+        .from("accounting_profiles")
+        .delete()
+        .eq("business_id", businessId)
+        .eq("owner_user_id", user.id)
+      throw error
+    }
+  }
+  return c.json({ ok: true }, 201)
+})
+
+const saveAccountingEntry = async (c: any, replaceEntryId?: string) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  try {
+    const entry = accountingEntryFromBody(body)
+    const { data: profile, error: profileError } = await adminClient()
+      .from("accounting_profiles")
+      .select("started_at")
+      .eq("business_id", businessId)
+      .single()
+    if (profileError || !profile)
+      throw new Error("Set up Accounts before adding an entry.")
+    if (
+      entry.entryDate < profile.started_at ||
+      entry.entryDate > new Date().toISOString().slice(0, 10)
+    )
+      throw new Error("Entry date must be within the active accounting period.")
+    const { data, error } = await adminClient().rpc(
+      "perklyn_post_accounting_entry",
+      {
+        p_entry: {
+          id: crypto.randomUUID(),
+          business_id: businessId,
+          owner_user_id: user.id,
+          entry_date: entry.entryDate,
+          entry_type: entry.entryType,
+          description: entry.description,
+          reference: entry.reference,
+          source_type: "manual",
+        },
+        p_lines: entry.lines.map((line: any) => ({
+          account_code: line.accountCode,
+          debit_paise: line.debitPaise,
+          credit_paise: line.creditPaise,
+        })),
+        p_replace_entry_id: replaceEntryId ?? null,
+      },
+    )
+    if (error) throw error
+    return c.json({ entry: data }, replaceEntryId ? 200 : 201)
+  } catch (error: any) {
+    return c.json({ error: error?.message ?? "Unable to save entry." }, 400)
+  }
+}
+
+app.post(`${prefix}/billing/accounts/entries`, (c) => saveAccountingEntry(c))
+app.put(`${prefix}/billing/accounts/entries/:id`, (c) =>
+  saveAccountingEntry(c, c.req.param("id")),
+)
+app.post(`${prefix}/billing/accounts/entries/:id/void`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  const { data, error } = await adminClient()
+    .from("accounting_journal_entries")
+    .update({
+      voided_at: new Date().toISOString(),
+      void_reason: cleanText(body.reason || "Voided by owner", 160),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", c.req.param("id"))
+    .eq("business_id", businessId)
+    .eq("source_type", "manual")
+    .is("voided_at", null)
+    .select("id")
+    .maybeSingle()
+  if (error) throw error
+  if (!data) return c.json({ error: "Manual entry was not found." }, 404)
+  return c.json({ ok: true })
 })
 
 app.post(`${prefix}/billing/invoices`, async (c) => {

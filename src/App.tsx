@@ -3995,10 +3995,20 @@ function BusinessDashboard({
     )
     onCustomerChanged(updated, merchant.id)
   }
-  const addCustomPoints = () => {
-    const amount = Number(customPoints)
-    if (!Number.isFinite(amount) || amount <= 0) return
-    updatePoints(Math.floor(amount))
+  const applyCustomPoints = (direction: "add" | "reduce") => {
+    const amount = Math.floor(Number(customPoints))
+    setPointError("")
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setPointError("Enter a valid number of points.")
+      return
+    }
+    if (direction === "reduce" && selected && amount > selected.points) {
+      setPointError(
+        `You can reduce up to ${selected.points.toLocaleString()} points.`,
+      )
+      return
+    }
+    updatePoints(direction === "add" ? amount : -amount)
     setCustomPoints("")
   }
   const verifyClaim = async (event: FormEvent) => {
@@ -4519,7 +4529,18 @@ function BusinessDashboard({
                   onChange={(event) => setCustomPoints(event.target.value)}
                   placeholder="Enter any number of points"
                 />
-                <Button disabled={pointUpdating} onClick={addCustomPoints}>
+                <Button
+                  disabled={pointUpdating}
+                  variant="secondary"
+                  onClick={() => applyCustomPoints("reduce")}
+                >
+                  <Icon name="minus" size={16} />
+                  {pointUpdating ? "Saving…" : "Reduce points"}
+                </Button>
+                <Button
+                  disabled={pointUpdating}
+                  onClick={() => applyCustomPoints("add")}
+                >
                   <Icon name="plus" size={16} />
                   {pointUpdating ? "Saving…" : "Add points"}
                 </Button>

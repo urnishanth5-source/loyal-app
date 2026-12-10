@@ -16,6 +16,7 @@ import {
   rupeesToPaise,
 } from "./billing/calculations"
 import { downloadInvoicePdf } from "./billing/invoicePdf"
+import AccountsWorkspace from "./billing/AccountsWorkspace"
 import {
   printThermalReceipt,
   type ThermalReceiptData,
@@ -38,8 +39,11 @@ import type {
   GstRateBps,
 } from "./billing/types"
 
-type Merchant = { id: number; name: string }
-type View = "checkout" | "catalog" | "sales" | "report" | "settings"
+type Merchant = {
+  id: number
+  name: string
+}
+type View = "checkout" | "accounts" | "catalog" | "sales" | "report" | "settings"
 type ReportView = "stock" | "sold"
 type SoldReportItem = {
   id: string
@@ -59,7 +63,10 @@ type SoldReportItem = {
 }
 type SalesRange = "today" | "month" | "3months" | "6months" | "year"
 
-const salesRangeOptions: { value: SalesRange; label: string }[] = [
+const salesRangeOptions: {
+  value: SalesRange
+  label: string
+}[] = [
   { value: "today", label: "Today" },
   { value: "month", label: "This month" },
   { value: "3months", label: "3 months" },
@@ -192,6 +199,7 @@ const emptyCatalogItem = (businessId: number): CatalogItem => ({
   hsnSac: "",
   unit: "unit",
   pricePaise: 0,
+  costPricePaise: null,
   gstRateBps: 1800,
   priceIncludesTax: true,
   stockQuantity: 0,
@@ -217,6 +225,8 @@ const normalizeCatalogItem = (
   hsnSac: item.hsnSac ?? "",
   unit: item.unit ?? "unit",
   pricePaise: Number(item.pricePaise ?? 0),
+  costPricePaise:
+    item.costPricePaise == null ? null : Number(item.costPricePaise),
   gstRateBps: ([0, 500, 1200, 1800, 2800].includes(Number(item.gstRateBps))
     ? Number(item.gstRateBps)
     : 1800) as GstRateBps,
@@ -264,11 +274,8 @@ const normalizeBillingSettings = (
   },
 })
 
-const clampBarcodeSetting = (
-  value: number,
-  minimum: number,
-  maximum: number,
-) => Math.min(maximum, Math.max(minimum, Number(value) || minimum))
+const clampBarcodeSetting = (value: number, minimum: number, maximum: number) =>
+  Math.min(maximum, Math.max(minimum, Number(value) || minimum))
 
 const normalizeBarcodeLabelSettings = (
   value: BarcodeLabelSettings,
@@ -294,14 +301,14 @@ const normalizeBarcodeLabelSettings = (
       6,
       Math.max(6, sheetHeightMm - 4),
     ),
-    barcodeModuleWidth: clampBarcodeSetting(
-      value.barcodeModuleWidth,
-      0.8,
-      3,
-    ),
+    barcodeModuleWidth: clampBarcodeSetting(value.barcodeModuleWidth, 0.8, 3),
     textSizePt: clampBarcodeSetting(value.textSizePt, 6, 16),
-    businessName: String(value.businessName ?? "").trim().slice(0, 80),
-    customText: String(value.customText ?? "").trim().slice(0, 80),
+    businessName: String(value.businessName ?? "")
+      .trim()
+      .slice(0, 80),
+    customText: String(value.customText ?? "")
+      .trim()
+      .slice(0, 80),
   }
 }
 
@@ -453,7 +460,11 @@ function BarcodeGraphic({ value }: { value: string }) {
 function SalesLineChart({
   buckets,
 }: {
-  buckets: { key: string; label: string; totalPaise: number }[]
+  buckets: {
+    key: string
+    label: string
+    totalPaise: number
+  }[]
 }) {
   const width = 800
   const height = 260
@@ -586,12 +597,10 @@ export default function BillingWorkspace({
   const [catalogImportMode, setCatalogImportMode] = useState<"create" | "edit">(
     "create",
   )
-  const [catalogImportRows, setCatalogImportRows] = useState<
-    CatalogImportRow[]
-  >([])
-  const [catalogImportErrors, setCatalogImportErrors] = useState<
-    CatalogImportError[]
-  >([])
+  const [catalogImportRows, setCatalogImportRows] =
+    useState<CatalogImportRow[]>([])
+  const [catalogImportErrors, setCatalogImportErrors] =
+    useState<CatalogImportError[]>([])
   const [catalogImportFileName, setCatalogImportFileName] = useState("")
   const [catalogImportProgress, setCatalogImportProgress] = useState("")
   const [catalogExporting, setCatalogExporting] = useState(false)
@@ -655,9 +664,8 @@ export default function BillingWorkspace({
   const [customerQuery, setCustomerQuery] = useState("")
   const [customers, setCustomers] = useState<BillingCustomer[]>([])
   const [customer, setCustomer] = useState<BillingCustomer | null>(null)
-  const [customerSelectionSource, setCustomerSelectionSource] = useState<
-    "added" | "selected" | null
-  >(null)
+  const [customerSelectionSource, setCustomerSelectionSource] =
+    useState<"added" | "selected" | null>(null)
   const [showAddCustomer, setShowAddCustomer] = useState(false)
   const [newCustomerName, setNewCustomerName] = useState("")
   const [newCustomerCountry, setNewCustomerCountry] = useState("India")
@@ -701,8 +709,7 @@ export default function BillingWorkspace({
   )
   const invoiceEditTotals = useMemo(() => {
     const invoice = selectedSale?.invoice
-    if (!invoice)
-      return calculateBillingTotals([], 0, "", "")
+    if (!invoice) return calculateBillingTotals([], 0, "", "")
     return calculateBillingTotals(
       invoiceEditLines,
       rupeesToPaise(invoiceEditDiscount),
@@ -1090,10 +1097,10 @@ export default function BillingWorkspace({
           "Some billing settings were not saved by the server. Apply the latest Supabase migrations and redeploy the Edge Function, then save again.",
         )
       }
-      const savedSettings = normalizeBillingSettings(
-        result.settings,
-        { ...settingsDraft, barcodeLabel },
-      )
+      const savedSettings = normalizeBillingSettings(result.settings, {
+        ...settingsDraft,
+        barcodeLabel,
+      })
       setSettings(savedSettings)
       setSettingsDraft(savedSettings)
       setPlaceOfSupply(savedSettings.stateCode)
@@ -1228,9 +1235,7 @@ export default function BillingWorkspace({
   }
 
   const downloadCatalogImportTemplate = async () => {
-    const { downloadCatalogTemplate } = await import(
-      "./billing/catalogExcel"
-    )
+    const { downloadCatalogTemplate } = await import("./billing/catalogExcel")
     await downloadCatalogTemplate(settingsDraft.catalogCustomFields)
   }
 
@@ -1243,7 +1248,9 @@ export default function BillingWorkspace({
       await downloadCatalogExport(items, settingsDraft.catalogCustomFields)
       setCatalog(items)
       setMessage(
-        `${items.length} catalog item${items.length === 1 ? "" : "s"} exported.`,
+        `${items.length} catalog item${
+          items.length === 1 ? "" : "s"
+        } exported.`,
       )
     } catch (error) {
       setMessage(
@@ -1270,7 +1277,9 @@ export default function BillingWorkspace({
       )
       setCatalog(items)
       setMessage(
-        `${items.length} catalog item${items.length === 1 ? "" : "s"} prepared for bulk editing.`,
+        `${items.length} catalog item${
+          items.length === 1 ? "" : "s"
+        } prepared for bulk editing.`,
       )
     } catch (error) {
       setMessage(
@@ -1338,7 +1347,9 @@ export default function BillingWorkspace({
           const start = batchIndex * batchSize
           const rows = catalogImportRows.slice(start, start + batchSize)
           setCatalogImportProgress(
-            `${catalogImportMode === "edit" ? "Updating" : "Importing"} ${start + 1}–${start + rows.length} of ${catalogImportRows.length}`,
+            `${
+              catalogImportMode === "edit" ? "Updating" : "Importing"
+            } ${start + 1}–${start + rows.length} of ${catalogImportRows.length}`,
           )
           const result = await apiRequest<{
             importedCount: number
@@ -1351,11 +1362,11 @@ export default function BillingWorkspace({
               ? "/billing/catalog/bulk-edit"
               : "/billing/catalog/bulk",
             {
-            method: "POST",
-            body: JSON.stringify({
-              businessId: merchant.id,
-              rows,
-            }),
+              method: "POST",
+              body: JSON.stringify({
+                businessId: merchant.id,
+                rows,
+              }),
             },
           )
           importedCount +=
@@ -1389,7 +1400,9 @@ export default function BillingWorkspace({
           catalogImportMode === "edit" ? "updated" : "imported"
         }.${
           errors.length > 0
-            ? ` ${errors.length} rejected row${errors.length === 1 ? "" : "s"} downloaded in the error Excel.`
+            ? ` ${errors.length} rejected row${
+                errors.length === 1 ? "" : "s"
+              } downloaded in the error Excel.`
             : ""
         }${optionSyncWarning ? ` ${optionSyncWarning}` : ""}`,
       )
@@ -1438,7 +1451,9 @@ export default function BillingWorkspace({
       setCatalogDeletePin("")
       setShowDeleteCatalog(false)
       setMessage(
-        `${result.deletedCount} catalog item${result.deletedCount === 1 ? "" : "s"} deleted. No invoices, customers, settings, or other data were changed.`,
+        `${result.deletedCount} catalog item${
+          result.deletedCount === 1 ? "" : "s"
+        } deleted. No invoices, customers, settings, or other data were changed.`,
       )
     } catch (error) {
       setMessage(
@@ -1594,7 +1609,11 @@ export default function BillingWorkspace({
     ].filter(Boolean)
     const sticker = `
       <section class="sticker">
-        ${label.showBusinessName && safeBusinessName ? `<strong class="business-name">${safeBusinessName}</strong>` : ""}
+        ${
+          label.showBusinessName && safeBusinessName
+            ? `<strong class="business-name">${safeBusinessName}</strong>`
+            : ""
+        }
         ${label.showName ? `<b>${safeName}</b>` : ""}
         ${svg.outerHTML}
         ${
@@ -2009,6 +2028,7 @@ export default function BillingWorkspace({
         <nav>
           {([
             "checkout",
+            "accounts",
             "catalog",
             "sales",
             "report",
@@ -2203,9 +2223,7 @@ export default function BillingWorkspace({
                   </div>
                   <div className="billing-customer-search">
                     {customer && (
-                      <div
-                        className="billing-selected-customer"
-                      >
+                      <div className="billing-selected-customer">
                         <i aria-hidden="true">
                           {customer.name.trim().charAt(0).toUpperCase() || "C"}
                         </i>
@@ -2259,9 +2277,7 @@ export default function BillingWorkspace({
                         </WorkspaceButton>
                         <WorkspaceButton
                           secondary
-                          onClick={() =>
-                            setShowAddCustomer((shown) => !shown)
-                          }
+                          onClick={() => setShowAddCustomer((shown) => !shown)}
                         >
                           + Add customer
                         </WorkspaceButton>
@@ -2325,25 +2341,25 @@ export default function BillingWorkspace({
                           </form>
                         )}
                         {customers.map((item) => (
-                        <button
-                          className="billing-customer-result"
-                          key={item.id}
-                          onClick={() => {
-                            setCustomer(item)
-                            setCustomerSelectionSource("selected")
-                            setCustomers([])
-                            setCustomerQuery("")
-                            setShowAddCustomer(false)
-                            setMessage(
-                              `${item.name} selected for the current bill.`,
-                            )
-                          }}
-                        >
-                          <b>{item.name}</b>
-                          <span>
-                            {item.maskedPhone} · {item.points} points
-                          </span>
-                        </button>
+                          <button
+                            className="billing-customer-result"
+                            key={item.id}
+                            onClick={() => {
+                              setCustomer(item)
+                              setCustomerSelectionSource("selected")
+                              setCustomers([])
+                              setCustomerQuery("")
+                              setShowAddCustomer(false)
+                              setMessage(
+                                `${item.name} selected for the current bill.`,
+                              )
+                            }}
+                          >
+                            <b>{item.name}</b>
+                            <span>
+                              {item.maskedPhone} · {item.points} points
+                            </span>
+                          </button>
                         ))}
                       </>
                     )}
@@ -2594,6 +2610,9 @@ export default function BillingWorkspace({
             )}
           </>
         )}
+        {view === "accounts" && (
+          <AccountsWorkspace merchant={merchant} catalog={catalog} />
+        )}
         {view === "catalog" && (
           <div
             className={`billing-management-grid ${
@@ -2734,7 +2753,9 @@ export default function BillingWorkspace({
                     </WorkspaceButton>
                     <button
                       className="billing-confirm-catalog-delete"
-                      disabled={catalogDeleting || catalogDeletePin.length !== 6}
+                      disabled={
+                        catalogDeleting || catalogDeletePin.length !== 6
+                      }
                       type="submit"
                     >
                       {catalogDeleting ? "Deleting…" : "Delete all stock items"}
@@ -2755,7 +2776,9 @@ export default function BillingWorkspace({
                       {catalogImportRows.length} valid product
                       {catalogImportRows.length === 1 ? "" : "s"}
                       {catalogImportErrors.length > 0
-                        ? ` · ${catalogImportErrors.length} row${catalogImportErrors.length === 1 ? "" : "s"} already marked for the error Excel`
+                        ? ` · ${catalogImportErrors.length} row${
+                            catalogImportErrors.length === 1 ? "" : "s"
+                          } already marked for the error Excel`
                         : ""}
                     </small>
                     {catalogImportProgress && (
@@ -2799,7 +2822,9 @@ export default function BillingWorkspace({
                       {busy
                         ? catalogImportProgress || "Importing…"
                         : catalogImportRows.length > 0
-                          ? `${catalogImportMode === "edit" ? "Update" : "Import"} ${catalogImportRows.length} products`
+                          ? `${
+                              catalogImportMode === "edit" ? "Update" : "Import"
+                            } ${catalogImportRows.length} products`
                           : "Download error Excel"}
                     </WorkspaceButton>
                   </div>
@@ -3248,6 +3273,27 @@ export default function BillingWorkspace({
                     />
                   </label>
                   <label>
+                    Cost price ₹ <small>(optional, for stock accounts)</small>
+                    <input
+                      className="field"
+                      type="number"
+                      min="0"
+                      value={
+                        catalogDraft.costPricePaise == null
+                          ? ""
+                          : catalogDraft.costPricePaise / 100
+                      }
+                      onChange={(event) =>
+                        setCatalogDraft({
+                          ...catalogDraft,
+                          costPricePaise: event.target.value
+                            ? rupeesToPaise(event.target.value)
+                            : null,
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
                     GST
                     <select
                       className="field"
@@ -3546,7 +3592,8 @@ export default function BillingWorkspace({
                               min="0"
                               step="0.01"
                               value={
-                                (line.unitPricePaise * line.quantity) / 100 || ""
+                                (line.unitPricePaise * line.quantity) / 100 ||
+                                ""
                               }
                               onChange={(event) => {
                                 const amountPaise = rupeesToPaise(
@@ -3642,17 +3689,13 @@ export default function BillingWorkspace({
                     {invoiceEditTotals.lineDiscountPaise > 0 && (
                       <span>
                         Item discount{" "}
-                        <b>
-                          -{formatInr(invoiceEditTotals.lineDiscountPaise)}
-                        </b>
+                        <b>-{formatInr(invoiceEditTotals.lineDiscountPaise)}</b>
                       </span>
                     )}
                     {invoiceEditTotals.cartDiscountPaise > 0 && (
                       <span>
                         Bill discount{" "}
-                        <b>
-                          -{formatInr(invoiceEditTotals.cartDiscountPaise)}
-                        </b>
+                        <b>-{formatInr(invoiceEditTotals.cartDiscountPaise)}</b>
                       </span>
                     )}
                   </>
@@ -4364,8 +4407,8 @@ export default function BillingWorkspace({
                 placeholder="Example: Thank you for shopping with us. Exchange within 7 days with the original bill."
               />
               <small>
-                Printed below “Thank you” ·{" "}
-                {settingsDraft.receiptFooter.length}/500 characters
+                Printed below “Thank you” · {settingsDraft.receiptFooter.length}
+                /500 characters
               </small>
             </label>
             <section className="billing-barcode-settings">
@@ -4405,13 +4448,9 @@ export default function BillingWorkspace({
                       <div className="billing-label-preview" key={index}>
                         {barcodeLabelPreview.showBusinessName &&
                           barcodeLabelPreview.businessName && (
-                            <strong>
-                              {barcodeLabelPreview.businessName}
-                            </strong>
+                            <strong>{barcodeLabelPreview.businessName}</strong>
                           )}
-                        {barcodeLabelPreview.showName && (
-                          <b>Sample product</b>
-                        )}
+                        {barcodeLabelPreview.showName && <b>Sample product</b>}
                         <span className="billing-label-preview-bars" />
                         {barcodeLabelPreview.showBarcodeValue && (
                           <em>8901234567890</em>
@@ -4422,15 +4461,9 @@ export default function BillingWorkspace({
                             barcodeLabelPreview.showBrand
                               ? "Brand: Perklyn"
                               : "",
-                            barcodeLabelPreview.showSize
-                              ? "Size: M"
-                              : "",
-                            barcodeLabelPreview.showSku
-                              ? "SKU: SAMPLE-01"
-                              : "",
-                            barcodeLabelPreview.showHsn
-                              ? "HSN: 6109"
-                              : "",
+                            barcodeLabelPreview.showSize ? "Size: M" : "",
+                            barcodeLabelPreview.showSku ? "SKU: SAMPLE-01" : "",
+                            barcodeLabelPreview.showHsn ? "HSN: 6109" : "",
                             barcodeLabelPreview.showPrice ? "₹499.00" : "",
                           ]
                             .filter(Boolean)
@@ -4448,72 +4481,56 @@ export default function BillingWorkspace({
                 </div>
                 <div className="billing-barcode-controls">
                   <div className="billing-barcode-size-grid">
-                    {(
+                    {([
+                      ["Sheet width", "sheetWidthMm", 30, 300, 1, "mm"],
+                      ["Sheet height", "sheetHeightMm", 15, 100, 1, "mm"],
+                      ["Stickers per sheet", "stickersPerSheet", 1, 6, 1, ""],
+                      ["Inner padding", "paddingMm", 0, 10, 0.5, "mm"],
+                      ["Barcode height", "barcodeHeightMm", 6, 80, 0.5, "mm"],
                       [
-                        ["Sheet width", "sheetWidthMm", 30, 300, 1, "mm"],
-                        ["Sheet height", "sheetHeightMm", 15, 100, 1, "mm"],
-                        [
-                          "Stickers per sheet",
-                          "stickersPerSheet",
-                          1,
-                          6,
-                          1,
-                          "",
-                        ],
-                        ["Inner padding", "paddingMm", 0, 10, 0.5, "mm"],
-                        [
-                          "Barcode height",
-                          "barcodeHeightMm",
-                          6,
-                          80,
-                          0.5,
-                          "mm",
-                        ],
-                        [
-                          "Barcode thickness",
-                          "barcodeModuleWidth",
-                          0.8,
-                          3,
-                          0.1,
-                          "",
-                        ],
-                        ["Text size", "textSizePt", 6, 16, 0.5, "pt"],
-                      ] as const
-                    ).map(([label, field, min, max, step, suffix]) => (
-                      <label key={field}>
-                        {label}
-                        <span>
-                          <input
-                            className="field"
-                            type="number"
-                            min={min}
-                            max={max}
-                            step={step}
-                            value={settingsDraft.barcodeLabel[field]}
-                            onChange={(event) =>
-                              updateBarcodeLabel({
-                                [field]: Number(event.target.value),
-                              })
-                            }
-                          />
-                          {suffix && <small>{suffix}</small>}
-                        </span>
-                      </label>
-                    ))}
+                        "Barcode thickness",
+                        "barcodeModuleWidth",
+                        0.8,
+                        3,
+                        0.1,
+                        "",
+                      ],
+                      ["Text size", "textSizePt", 6, 16, 0.5, "pt"],
+                    ] as const).map(
+                      ([label, field, min, max, step, suffix]) => (
+                        <label key={field}>
+                          {label}
+                          <span>
+                            <input
+                              className="field"
+                              type="number"
+                              min={min}
+                              max={max}
+                              step={step}
+                              value={settingsDraft.barcodeLabel[field]}
+                              onChange={(event) =>
+                                updateBarcodeLabel({
+                                  [field]: Number(event.target.value),
+                                })
+                              }
+                            />
+                            {suffix && <small>{suffix}</small>}
+                          </span>
+                        </label>
+                      ),
+                    )}
                   </div>
                   <div className="billing-barcode-detail-toggles">
-                    {(
-                      [
-                        ["Business name", "showBusinessName"],
-                        ["Product name", "showName"],
-                        ["Barcode number", "showBarcodeValue"],
-                        ["Selling price", "showPrice"],
-                        ["SKU", "showSku"],
-                        ["HSN/SAC", "showHsn"],
-                        ["Brand", "showBrand"],
-                        ["Size", "showSize"],
-                      ] as const
-                    ).map(([label, field]) => (
+                    {([
+                      ["Business name", "showBusinessName"],
+                      ["Product name", "showName"],
+                      ["Barcode number", "showBarcodeValue"],
+                      ["Selling price", "showPrice"],
+                      ["SKU", "showSku"],
+                      ["HSN/SAC", "showHsn"],
+                      ["Brand", "showBrand"],
+                      ["Size", "showSize"],
+                    ] as const).map(([label, field]) => (
                       <label key={field}>
                         <input
                           type="checkbox"

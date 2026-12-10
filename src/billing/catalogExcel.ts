@@ -34,6 +34,7 @@ const baseHeaders = [
   "SKU",
   "Barcode",
   "MRP",
+  "Cost Price",
   "GST %",
   "Price Includes Tax",
   "Discount Type",
@@ -72,6 +73,8 @@ export function catalogRecordsForExport(
       SKU: item.sku ?? "",
       Barcode: item.barcode ?? "",
       MRP: item.pricePaise / 100,
+      "Cost Price":
+        item.costPricePaise == null ? "" : item.costPricePaise / 100,
       "GST %": item.gstRateBps / 100,
       "Price Includes Tax": item.priceIncludesTax ? "Yes" : "No",
       "Discount Type":
@@ -157,6 +160,8 @@ export function catalogRowsFromRecords(
     const itemTypeValue = text(field(record, "Item Type")).toLowerCase()
     const itemType = itemTypeValue === "service" ? "service" : "product"
     const mrp = numberValue(field(record, "MRP"))
+    const costText = text(field(record, "Cost Price"))
+    const costPrice = costText ? numberValue(field(record, "Cost Price")) : null
     const gstPercent = numberValue(field(record, "GST %"))
     const stockText = text(field(record, "Stock"))
     const stockQuantity = stockText ? numberValue(field(record, "Stock")) : null
@@ -172,6 +177,8 @@ export function catalogRowsFromRecords(
     if (!hsnSac) rowErrors.push("HSN/SAC is required.")
     if (!Number.isFinite(mrp) || mrp < 0)
       rowErrors.push("MRP must be zero or more.")
+    if (costPrice != null && (!Number.isFinite(costPrice) || costPrice < 0))
+      rowErrors.push("Cost Price must be blank or zero or more.")
     if (!supportedGstRates.has(gstPercent))
       rowErrors.push("GST % must be 0, 5, 12, 18, or 28.")
     if (
@@ -180,10 +187,7 @@ export function catalogRowsFromRecords(
       itemTypeValue !== "service"
     )
       rowErrors.push("Item Type must be Product or Service.")
-    if (
-      stockQuantity != null &&
-      !Number.isFinite(stockQuantity)
-    )
+    if (stockQuantity != null && !Number.isFinite(stockQuantity))
       rowErrors.push("Stock must be blank or a number.")
     if (
       discountTypeValue &&
@@ -223,6 +227,7 @@ export function catalogRowsFromRecords(
         sku: text(field(record, "SKU")),
         barcode,
         pricePaise: Math.round(mrp * 100),
+        costPricePaise: costPrice == null ? null : Math.round(costPrice * 100),
         gstRateBps: (gstPercent * 100) as GstRateBps,
         priceIncludesTax: booleanValue(
           field(record, "Price Includes Tax"),
@@ -339,6 +344,7 @@ export async function downloadCatalogTemplate(customFields: string[]) {
     ["Required columns", "Name, HSN/SAC, MRP, GST %"],
     ["Item Type", "Product or Service; blank defaults to Product"],
     ["GST %", "0, 5, 12, 18, or 28"],
+    ["Cost Price", "Optional; used only for stock valuation in Accounts"],
     ["Price Includes Tax / Active", "Yes or No; blank defaults to Yes"],
     ["Discount Type", "None, Percent, or Fixed"],
     ["Discount Value", "Percentage number or fixed rupee amount per unit"],
@@ -361,8 +367,10 @@ export async function downloadCatalogExport(
   items: CatalogItem[],
   customFields: string[],
 ) {
-  const { customFields: exportCustomFields, records } =
-    catalogRecordsForExport(items, customFields)
+  const { customFields: exportCustomFields, records } = catalogRecordsForExport(
+    items,
+    customFields,
+  )
   const headers = [
     ...baseHeaders,
     ...exportCustomFields.map((field) => `Custom: ${field}`),
@@ -373,7 +381,9 @@ export async function downloadCatalogExport(
   })
   sheet.addRow(headers)
   records.forEach((record) =>
-    sheet.addRow(headers.map((header) => record[header as keyof typeof record])),
+    sheet.addRow(
+      headers.map((header) => record[(header as keyof typeof record)]),
+    ),
   )
   const headerRow = sheet.getRow(1)
   headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } }
@@ -394,7 +404,7 @@ export async function downloadCatalogExport(
       (width, record) =>
         Math.max(
           width,
-          String(record[header as keyof typeof record] ?? "").length,
+          String(record[(header as keyof typeof record)] ?? "").length,
         ),
       header.length,
     )
@@ -402,7 +412,7 @@ export async function downloadCatalogExport(
     if (header === "SKU" || header === "Barcode" || header === "HSN/SAC") {
       column.numFmt = "@"
     }
-    if (header === "MRP") {
+    if (header === "MRP" || header === "Cost Price") {
       column.numFmt = "₹#,##0.00"
     }
     if (header === "Discount Value") column.numFmt = "#,##0.00"
@@ -415,8 +425,10 @@ export async function downloadCatalogEditWorkbook(
   items: CatalogItem[],
   customFields: string[],
 ) {
-  const { customFields: exportCustomFields, records } =
-    catalogRecordsForExport(items, customFields)
+  const { customFields: exportCustomFields, records } = catalogRecordsForExport(
+    items,
+    customFields,
+  )
   const headers = [
     "Item ID",
     ...baseHeaders,
@@ -432,7 +444,7 @@ export async function downloadCatalogEditWorkbook(
       items[index].id,
       ...headers
         .slice(1)
-        .map((header) => record[header as keyof typeof record]),
+        .map((header) => record[(header as keyof typeof record)]),
     ]),
   )
   const headerRow = sheet.getRow(1)
@@ -460,7 +472,8 @@ export async function downloadCatalogEditWorkbook(
                 (width, record) =>
                   Math.max(
                     width,
-                    String(record[header as keyof typeof record] ?? "").length,
+                    String(record[(header as keyof typeof record)] ?? "")
+                      .length,
                   ),
                 header.length,
               ) + 2,

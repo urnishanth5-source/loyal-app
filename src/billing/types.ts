@@ -59,6 +59,7 @@ export type CatalogItem = {
   hsnSac: string
   unit: string
   pricePaise: number
+  costPricePaise?: number | null
   gstRateBps: GstRateBps
   priceIncludesTax: boolean
   stockQuantity?: number | null
