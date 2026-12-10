@@ -102,13 +102,28 @@ const secureTextEqual = async (left: string, right: string) => {
 
 const threeDaysMs = 3 * 24 * 60 * 60 * 1000
 const razorpayCredentials = () => {
-  const keyId = Deno.env.get("RAZORPAY_KEY_ID")?.trim() ?? ""
-  const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET")?.trim() ?? ""
+  const replacementKeyId =
+    Deno.env.get("RAZORPAY_API_KEY_ID")?.trim() ?? ""
+  const replacementKeySecret =
+    Deno.env.get("RAZORPAY_API_KEY_SECRET")?.trim() ?? ""
+  const useReplacement = Boolean(replacementKeyId && replacementKeySecret)
+  const keyId = useReplacement
+    ? replacementKeyId
+    : Deno.env.get("RAZORPAY_KEY_ID")?.trim() ?? ""
+  const keySecret = useReplacement
+    ? replacementKeySecret
+    : Deno.env.get("RAZORPAY_KEY_SECRET")?.trim() ?? ""
   if (!keyId || !keySecret)
     throw new Error(
       "Razorpay is not configured. Add the Razorpay Key ID and Key Secret in Make Settings.",
     )
-  return { keyId, keySecret }
+  return {
+    keyId,
+    keySecret,
+    source: useReplacement
+      ? "RAZORPAY_API_KEY_*"
+      : "RAZORPAY_KEY_*",
+  }
 }
 const razorpayRequest = async (
   path: string,
@@ -1126,6 +1141,52 @@ app.get(`${prefix}/admin/subscription-tiers`, async (c) => {
       tierResponse(tier, priceResult.data ?? []),
     ),
   })
+})
+
+app.get(`${prefix}/admin/razorpay-status`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  try {
+    const { keyId, keySecret, source } = razorpayCredentials()
+    const mode = keyId.startsWith("rzp_test_")
+      ? "test"
+      : keyId.startsWith("rzp_live_")
+        ? "live"
+        : "unknown"
+    const keyIdPreview =
+      keyId.length > 13
+        ? `${keyId.slice(0, 9)}…${keyId.slice(-4)}`
+        : "Invalid Key ID format"
+    const credentials = {
+      mode,
+      keyIdPreview,
+      keyIdFormatValid: /^rzp_(test|live)_[A-Za-z0-9]+$/.test(keyId),
+      keySecretPresent: keySecret.length > 0,
+      source,
+    }
+    try {
+      await razorpayRequest("/plans?count=1")
+      return c.json({ connected: true, credentials })
+    } catch (error: any) {
+      return c.json({
+        connected: false,
+        credentials,
+        error: cleanText(error?.message ?? "Razorpay authentication failed.", 300),
+      })
+    }
+  } catch (error: any) {
+    return c.json({
+      connected: false,
+      credentials: {
+        mode: "unknown",
+        keyIdPreview: "Not configured",
+        keyIdFormatValid: false,
+        keySecretPresent: false,
+        source: "Not configured",
+      },
+      error: cleanText(error?.message ?? "Razorpay is not configured.", 300),
+    })
+  }
 })
 
 const tierInput = (body: any) => {

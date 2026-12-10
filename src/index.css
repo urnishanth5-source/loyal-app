@@ -10198,6 +10198,50 @@ html[data-theme="dark"] .app-last-updated {
   gap: 1rem;
 }
 
+.admin-razorpay-diagnostic {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: .9rem 1rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 7%);
+}
+
+.admin-razorpay-diagnostic > div {
+  display: grid;
+  gap: .2rem;
+}
+
+.admin-razorpay-diagnostic span,
+.admin-razorpay-diagnostic small {
+  color: rgb(255 255 255 / 66%);
+  font-size: .68rem;
+}
+
+.admin-razorpay-diagnostic button {
+  flex: 0 0 auto;
+  padding: .7rem .9rem;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: .75rem;
+  color: white;
+  background: rgb(255 255 255 / 10%);
+  font-size: .7rem;
+  font-weight: 850;
+}
+
+.admin-razorpay-diagnostic.is-connected {
+  border-color: rgb(92 255 171 / 32%);
+  background: rgb(43 171 107 / 12%);
+}
+
+.admin-razorpay-diagnostic.is-error {
+  border-color: rgb(255 120 151 / 32%);
+  background: rgb(187 46 83 / 12%);
+}
+
 .admin-tier-editor,
 .admin-tier-list article {
   display: grid;

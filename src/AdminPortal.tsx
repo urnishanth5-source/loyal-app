@@ -64,6 +64,18 @@ type AdminCustomer = {
   inactiveDays: number
 }
 
+type RazorpayDiagnostic = {
+  connected: boolean
+  credentials: {
+    mode: "test" | "live" | "unknown"
+    keyIdPreview: string
+    keyIdFormatValid: boolean
+    keySecretPresent: boolean
+    source: string
+  }
+  error?: string
+}
+
 const apiBase = `https://${projectId}.supabase.co/functions/v1/make-server-3a123995`
 const sessionKey = "perklyn-admin-session"
 
@@ -98,6 +110,9 @@ export default function AdminPortal() {
   )
   const [query, setQuery] = useState("")
   const [message, setMessage] = useState("")
+  const [razorpayDiagnostic, setRazorpayDiagnostic] =
+    useState<RazorpayDiagnostic | null>(null)
+  const [testingRazorpay, setTestingRazorpay] = useState(false)
   const [loading, setLoading] = useState(
     Boolean(sessionStorage.getItem(sessionKey)),
   )
@@ -145,6 +160,33 @@ export default function AdminPortal() {
       )
     } finally {
       setLoading(false)
+    }
+  }
+
+  const testRazorpayConnection = async () => {
+    setTestingRazorpay(true)
+    setRazorpayDiagnostic(null)
+    try {
+      setRazorpayDiagnostic(
+        await adminRequest<RazorpayDiagnostic>("/admin/razorpay-status"),
+      )
+    } catch (error) {
+      setRazorpayDiagnostic({
+        connected: false,
+        credentials: {
+          mode: "unknown",
+          keyIdPreview: "Unavailable",
+          keyIdFormatValid: false,
+          keySecretPresent: false,
+          source: "Unavailable",
+        },
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to test Razorpay connection.",
+      })
+    } finally {
+      setTestingRazorpay(false)
     }
   }
 
@@ -808,7 +850,46 @@ export default function AdminPortal() {
         </div>}
         {message && <div className="admin-message">{message}</div>}
         {view === "tiers" ? (
-          <div className="admin-tier-layout">
+          <>
+            <section
+              className={`admin-razorpay-diagnostic ${
+                razorpayDiagnostic
+                  ? razorpayDiagnostic.connected
+                    ? "is-connected"
+                    : "is-error"
+                  : ""
+              }`}
+            >
+              <div>
+                <span>Razorpay connection</span>
+                <b>
+                  {razorpayDiagnostic
+                    ? razorpayDiagnostic.connected
+                      ? "Authentication successful"
+                      : "Authentication needs attention"
+                    : "Test the credentials loaded by the Edge Function"}
+                </b>
+                {razorpayDiagnostic && (
+                  <small>
+                    {razorpayDiagnostic.credentials.mode.toUpperCase()} ·{" "}
+                    {razorpayDiagnostic.credentials.keyIdPreview}
+                    {" · "}
+                    {razorpayDiagnostic.credentials.source}
+                    {razorpayDiagnostic.error
+                      ? ` · ${razorpayDiagnostic.error}`
+                      : " · Razorpay API accepted the credentials"}
+                  </small>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={testingRazorpay}
+                onClick={testRazorpayConnection}
+              >
+                {testingRazorpay ? "Testing…" : "Test connection"}
+              </button>
+            </section>
+            <div className="admin-tier-layout">
             <form className="admin-tier-editor" onSubmit={saveTier}>
               <div>
                 <span>{tierDraft.id ? "Edit pricing tier" : "New pricing tier"}</span>
@@ -978,6 +1059,7 @@ export default function AdminPortal() {
               )}
             </div>
           </div>
+          </>
         ) : view === "businesses" ? (
           <div className="admin-business-list">
             {filteredBusinesses.map((business) => (
