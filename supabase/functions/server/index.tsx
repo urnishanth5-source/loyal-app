@@ -293,6 +293,7 @@ const businessStatus = async (businessId: number) =>
     businessId,
     paused: false,
     billingEnabled: true,
+    accountsEnabled: true,
   }
 
 const activeBusiness = async (businessId: number) => {
@@ -328,6 +329,7 @@ const partitionBusinessAccess = async (businesses: any[]) => {
       .map((item) => ({
         ...item.business,
         billingEnabled: item.status.billingEnabled !== false,
+        accountsEnabled: item.status.accountsEnabled !== false,
         subscription: subscriptionResponse(item.subscriptionAccess),
       })),
     paused: checked.filter((item) => item.paused).map((item) => item.business),
@@ -336,6 +338,7 @@ const partitionBusinessAccess = async (businesses: any[]) => {
       .map((item) => ({
         ...item.business,
         billingEnabled: item.status.billingEnabled !== false,
+        accountsEnabled: item.status.accountsEnabled !== false,
         subscription: subscriptionResponse(item.subscriptionAccess),
       })),
   }
@@ -580,6 +583,8 @@ const indexBusinessMember = async (
 
 const billingAccessMessage =
   "Billing access is disabled. Contact the Perklyn service department at +91 7010113277 or nishanth@perklyn.in."
+const accountsAccessMessage =
+  "Accounts access is disabled. Contact the Perklyn service department at +91 7010113277 or nishanth@perklyn.in."
 
 const ownedBusiness = async (
   businessId: number,
@@ -593,11 +598,13 @@ const ownedBusiness = async (
     effectiveSubscriptionAccess(businessId, capability),
   ])
   if (status.paused || !subscriptionAccess.active) return null
-  if (
-    ["billing", "accounts"].includes(String(capability)) &&
-    status.billingEnabled === false
+  const managedBySubscription = Boolean(
+    subscriptionAccess.subscription?.payment_required,
   )
-    return null
+  if (!managedBySubscription) {
+    if (capability === "billing" && status.billingEnabled === false) return null
+    if (capability === "accounts" && status.accountsEnabled === false) return null
+  }
   return business
 }
 
@@ -1399,6 +1406,7 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
         ownerPhone: String(owner?.phone ?? ""),
         paused: Boolean(status.paused),
         billingEnabled: status.billingEnabled !== false,
+        accountsEnabled: status.accountsEnabled !== false,
         pausedAt: status.pausedAt ?? null,
         updatedAt: status.updatedAt ?? null,
         subscription: subscriptionResponse(subscriptionAccess),
@@ -1563,6 +1571,29 @@ app.put(`${prefix}/admin/businesses/:id/billing-access`, async (c) => {
     businessId,
     billingEnabled,
     billingUpdatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    updatedBy: session.phone,
+  }
+  await kv.set(`business-status:${businessId}`, status)
+  return c.json({ status })
+})
+
+app.put(`${prefix}/admin/businesses/:id/accounts-access`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  const businessId = Number(c.req.param("id"))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0)
+    return c.json({ error: "Invalid business ID." }, 400)
+  const business = await kv.get(`business:${businessId}`)
+  if (!business) return c.json({ error: "Business ID was not found." }, 404)
+  const { accountsEnabled } = await c.req.json()
+  if (typeof accountsEnabled !== "boolean")
+    return c.json({ error: "Accounts access must be enabled or disabled." }, 400)
+  const currentStatus = await businessStatus(businessId)
+  const status = {
+    ...currentStatus,
+    businessId,
+    accountsEnabled,
     updatedAt: new Date().toISOString(),
     updatedBy: session.phone,
   }
@@ -2996,6 +3027,25 @@ app.put(`${prefix}/state`, async (c) => {
         },
         402,
       )
+    await Promise.all(
+      state.businesses.map(async (business: any) => {
+        const businessId = Number(business.id)
+        const [existing, status] = await Promise.all([
+          kv.get(`business:${businessId}`),
+          kv.get(`business-status:${businessId}`),
+        ])
+        if (!existing && !status)
+          await kv.set(`business-status:${businessId}`, {
+            businessId,
+            paused: false,
+            billingEnabled: false,
+            accountsEnabled: false,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            updatedBy: "new-business-default",
+          })
+      }),
+    )
   }
   await kv.set(`state:${user.id}`, state)
   if (profile?.role === "business" && Array.isArray(state.businesses)) {
@@ -4389,7 +4439,7 @@ app.get(`${prefix}/billing/accounts`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
   if (!(await ownedBusiness(businessId, user.id, "accounts")))
-    return c.json({ error: billingAccessMessage }, 403)
+    return c.json({ error: accountsAccessMessage }, 403)
 
   const [profileResult, catalogResult] = await Promise.all([
     adminClient()
@@ -4558,7 +4608,7 @@ app.post(`${prefix}/billing/accounts/setup`, async (c) => {
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   if (!(await ownedBusiness(businessId, user.id, "accounts")))
-    return c.json({ error: billingAccessMessage }, 403)
+    return c.json({ error: accountsAccessMessage }, 403)
   const startedAt = String(body.startedAt ?? "").slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startedAt))
     return c.json({ error: "Choose a valid accounts start date." }, 400)
@@ -4643,7 +4693,7 @@ const saveAccountingEntry = async (c: any, replaceEntryId?: string) => {
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   if (!(await ownedBusiness(businessId, user.id, "accounts")))
-    return c.json({ error: billingAccessMessage }, 403)
+    return c.json({ error: accountsAccessMessage }, 403)
   try {
     const entry = accountingEntryFromBody(body)
     const { data: profile, error: profileError } = await adminClient()
@@ -4696,7 +4746,7 @@ app.post(`${prefix}/billing/accounts/entries/:id/void`, async (c) => {
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   if (!(await ownedBusiness(businessId, user.id, "accounts")))
-    return c.json({ error: billingAccessMessage }, 403)
+    return c.json({ error: accountsAccessMessage }, 403)
   const { data, error } = await adminClient()
     .from("accounting_journal_entries")
     .update({

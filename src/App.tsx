@@ -185,6 +185,7 @@ type Business = {
   transactions?: Activity[]
   rfidCardNumber?: string
   billingEnabled?: boolean
+  accountsEnabled?: boolean
   subscription?: BusinessSubscription
   subscriptionRestricted?: boolean
 }
@@ -4416,7 +4417,9 @@ function BusinessDashboard({
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
   const [showAccounts, setShowAccounts] = useState(false)
-  const [showBillingAccessNotice, setShowBillingAccessNotice] = useState(false)
+  const [featureAccessNotice, setFeatureAccessNotice] = useState<
+    "billing" | "accounts" | null
+  >(null)
   const [showFeatures, setShowFeatures] = useState(false)
   const featureIsland = useRef<HTMLDivElement>(null)
   const [broadcastTitle, setBroadcastTitle] = useState("")
@@ -4490,8 +4493,11 @@ function BusinessDashboard({
       setShowSettings(true)
       return
     }
-    if (merchant.billingEnabled === false) {
-      setShowBillingAccessNotice(true)
+    if (
+      !merchant.subscription?.required &&
+      merchant.billingEnabled === false
+    ) {
+      setFeatureAccessNotice("billing")
       return
     }
     setShowBilling(true)
@@ -4502,8 +4508,11 @@ function BusinessDashboard({
       setShowSettings(true)
       return
     }
-    if (merchant.billingEnabled === false) {
-      setShowBillingAccessNotice(true)
+    if (
+      !merchant.subscription?.required &&
+      merchant.accountsEnabled === false
+    ) {
+      setFeatureAccessNotice("accounts")
       return
     }
     setShowAccounts(true)
@@ -4540,15 +4549,22 @@ function BusinessDashboard({
   }, [showFeatures])
 
   useEffect(() => {
-    if (
-      merchant.billingEnabled !== false ||
-      (!showBilling && !showAccounts)
-    )
-      return
-    setShowBilling(false)
-    setShowAccounts(false)
-    setShowBillingAccessNotice(true)
-  }, [merchant.billingEnabled, showAccounts, showBilling])
+    if (merchant.subscription?.required) return
+    if (merchant.billingEnabled === false && showBilling) {
+      setShowBilling(false)
+      setFeatureAccessNotice("billing")
+    }
+    if (merchant.accountsEnabled === false && showAccounts) {
+      setShowAccounts(false)
+      setFeatureAccessNotice("accounts")
+    }
+  }, [
+    merchant.accountsEnabled,
+    merchant.billingEnabled,
+    merchant.subscription?.required,
+    showAccounts,
+    showBilling,
+  ])
 
   useEffect(() => {
     if (!selectedId || !selected) return
@@ -5899,10 +5915,10 @@ function BusinessDashboard({
           </main>
         </div>
       )}
-      {showBillingAccessNotice && (
+      {featureAccessNotice && (
         <div
           className="modal-backdrop card-editor-backdrop"
-          onMouseDown={() => setShowBillingAccessNotice(false)}
+          onMouseDown={() => setFeatureAccessNotice(null)}
         >
           <section
             className="settings-dialog billing-access-dialog"
@@ -5910,19 +5926,25 @@ function BusinessDashboard({
           >
             <div className="flex items-start justify-between">
               <div>
-                <div className="page-kicker">Billing access</div>
+                <div className="page-kicker">
+                  {featureAccessNotice === "accounts"
+                    ? "Accounts access"
+                    : "Billing access"}
+                </div>
                 <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
                   Contact the service department
                 </div>
                 <p className="mt-2 text-sm text-[#84768c]">
-                  Billing / POS and Accounts are not enabled for this business
-                  account. All other Perklyn features remain available.
+                  {featureAccessNotice === "accounts"
+                    ? "Accounts is not enabled for this business account."
+                    : "Billing / POS is not enabled for this business account."}{" "}
+                  Contact Perklyn to request access.
                 </p>
               </div>
               <button
                 className="icon-button"
-                onClick={() => setShowBillingAccessNotice(false)}
-                aria-label="Close billing access message"
+                onClick={() => setFeatureAccessNotice(null)}
+                aria-label="Close feature access message"
               >
                 ×
               </button>
@@ -5947,7 +5969,11 @@ function BusinessDashboard({
                 type="button"
                 onClick={() => {
                   window.location.href =
-                    "mailto:nishanth@perklyn.in?subject=Perklyn%20billing%20access"
+                    `mailto:nishanth@perklyn.in?subject=Perklyn%20${
+                      featureAccessNotice === "accounts"
+                        ? "Accounts"
+                        : "billing"
+                    }%20access`
                 }}
               >
                 <i>
@@ -7173,6 +7199,7 @@ function PerklynApp() {
               ? {
                   ...business,
                   billingEnabled: refreshed.billingEnabled !== false,
+                  accountsEnabled: refreshed.accountsEnabled !== false,
                   subscription: refreshed.subscription,
                   subscriptionRestricted: refreshed.subscriptionRestricted,
                 }

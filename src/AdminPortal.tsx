@@ -10,6 +10,7 @@ type AdminBusiness = {
   ownerPhone: string
   paused: boolean
   billingEnabled: boolean
+  accountsEnabled: boolean
   pausedAt?: string | null
   subscription: {
     required: boolean
@@ -320,6 +321,45 @@ export default function AdminPortal() {
         error instanceof Error
           ? error.message
           : "Unable to change billing access.",
+      )
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const updateAccountsAccess = async (business: AdminBusiness) => {
+    const accountsEnabled = !business.accountsEnabled
+    if (
+      !window.confirm(
+        `${accountsEnabled ? "Enable" : "Disable"} Accounts access for business ID ${business.id} (${business.name})?`,
+      )
+    )
+      return
+    setUpdatingId(business.id)
+    setMessage("")
+    try {
+      await adminRequest(
+        `/admin/businesses/${business.id}/accounts-access`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ accountsEnabled }),
+        },
+      )
+      setBusinesses((items) =>
+        items.map((item) =>
+          item.id === business.id ? { ...item, accountsEnabled } : item,
+        ),
+      )
+      setMessage(
+        `Accounts access for business ID ${business.id} is now ${
+          accountsEnabled ? "enabled" : "disabled"
+        }.`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to change Accounts access.",
       )
     } finally {
       setUpdatingId(null)
@@ -1133,14 +1173,37 @@ export default function AdminPortal() {
                   className={
                     business.billingEnabled ? "billing-on" : "billing-off"
                   }
-                  disabled={updatingId === business.id}
+                  disabled={
+                    updatingId === business.id ||
+                    business.subscription.required
+                  }
                   onClick={() => updateBillingAccess(business)}
                 >
-                  {updatingId === business.id
+                  {business.subscription.required
+                    ? "Billing: managed by plan"
+                    : updatingId === business.id
                     ? "Updating…"
                     : business.billingEnabled
                       ? "Disable billing"
                       : "Enable billing"}
+                </button>
+                <button
+                  className={
+                    business.accountsEnabled ? "billing-on" : "billing-off"
+                  }
+                  disabled={
+                    updatingId === business.id ||
+                    business.subscription.required
+                  }
+                  onClick={() => updateAccountsAccess(business)}
+                >
+                  {business.subscription.required
+                    ? "Accounts: managed by plan"
+                    : updatingId === business.id
+                      ? "Updating…"
+                      : business.accountsEnabled
+                        ? "Disable Accounts"
+                        : "Enable Accounts"}
                 </button>
                 <button
                   className={business.paused ? "resume" : "pause"}
