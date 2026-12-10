@@ -741,6 +741,138 @@ function DownloadPage() {
   )
 }
 
+function DeleteAccountRequestPage() {
+  const [accountType, setAccountType] = useState<"customer" | "business">(
+    "customer",
+  )
+  const [registeredContact, setRegisteredContact] = useState("")
+  const [note, setNote] = useState("")
+  const [emailOpened, setEmailOpened] = useState(false)
+
+  useEffect(() => {
+    const previousTitle = document.title
+    document.title = "Request account deletion — Perklyn"
+    return () => {
+      document.title = previousTitle
+    }
+  }, [])
+
+  const openDeletionEmail = (event: FormEvent) => {
+    event.preventDefault()
+    const subject = `Perklyn ${accountType} account deletion request`
+    const body = [
+      "Hello Perklyn Support,",
+      "",
+      `I am requesting deletion of my ${accountType} account.`,
+      `Registered email or phone: ${registeredContact.trim()}`,
+      note.trim() ? `Additional details: ${note.trim()}` : "",
+      "",
+      "I understand that Perklyn will verify account ownership before deleting the account and associated data.",
+      "",
+      "Thank you.",
+    ]
+      .filter((line) => line !== "")
+      .join("\n")
+    setEmailOpened(true)
+    window.location.href = `mailto:nishanth@perklyn.in?subject=${encodeURIComponent(
+      subject,
+    )}&body=${encodeURIComponent(body)}`
+  }
+
+  return (
+    <main className="delete-account-page">
+      <header className="delete-account-nav">
+        <a href="/" aria-label="Return to Perklyn">
+          <Brand />
+        </a>
+        <a href="/">Back to Perklyn</a>
+      </header>
+      <section className="delete-account-shell">
+        <div className="delete-account-intro">
+          <div className="page-kicker">Privacy and account control</div>
+          <h1>Request account deletion</h1>
+          <p>
+            Send a deletion request directly to Perklyn Support. We will verify
+            that you own the account before removing it and its associated
+            personal data.
+          </p>
+          <div className="delete-account-steps">
+            <span>
+              <b>1</b>
+              Complete the request details
+            </span>
+            <span>
+              <b>2</b>
+              Send the prepared email
+            </span>
+            <span>
+              <b>3</b>
+              Complete ownership verification
+            </span>
+          </div>
+        </div>
+        <form className="delete-account-card" onSubmit={openDeletionEmail}>
+          <div>
+            <span>Deletion request</span>
+            <b>Tell us which account to remove</b>
+          </div>
+          <label>
+            Account type
+            <select
+              value={accountType}
+              onChange={(event) =>
+                setAccountType(event.target.value as "customer" | "business")
+              }
+            >
+              <option value="customer">Customer account</option>
+              <option value="business">Business account</option>
+            </select>
+          </label>
+          <label>
+            Registered email or phone
+            <input
+              required
+              value={registeredContact}
+              onChange={(event) => setRegisteredContact(event.target.value)}
+              placeholder="Used to identify your Perklyn account"
+            />
+          </label>
+          <label>
+            Additional details <small>Optional</small>
+            <textarea
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="For example, your business name or business ID"
+            />
+          </label>
+          <div className="delete-account-warning">
+            <Icon name="check" size={18} />
+            <p>
+              Your information is placed into an email on your device. This
+              form does not save or transmit it through the Perklyn website.
+            </p>
+          </div>
+          <Button type="submit">
+            Open deletion request email
+            <Icon name="arrow" size={18} />
+          </Button>
+          {emailOpened && (
+            <p className="delete-account-help" role="status">
+              Your email app should now be open. Review the message and press
+              Send to submit your request.
+            </p>
+          )}
+          <p className="delete-account-help">
+            Email not opening? Write directly to{" "}
+            <a href="mailto:nishanth@perklyn.in">nishanth@perklyn.in</a> with
+            the subject “Perklyn account deletion request.”
+          </p>
+        </form>
+      </section>
+    </main>
+  )
+}
+
 function OrganizationPage() {
   const [menuOpen, setMenuOpen] = useState(false)
   useEffect(() => {
@@ -2021,6 +2153,9 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
     window.location.href =
       "mailto:nishanth@perklyn.in?subject=Perklyn%20support"
   }
+  const requestAccountDeletion = () => {
+    window.location.href = "/delete-account-request"
+  }
   return (
     <div className="modal-backdrop card-editor-backdrop" onMouseDown={onClose}>
       <section
@@ -2061,6 +2196,20 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
               <b>Email customer care</b>
               <small>nishanth@perklyn.in</small>
               <em>Usually replies within one business day</em>
+            </span>
+            <Icon name="chevron" size={18} />
+          </button>
+          <button
+            className="account-delete-option"
+            onClick={requestAccountDeletion}
+          >
+            <i>
+              <Icon name="users" size={22} />
+            </i>
+            <span>
+              <b>Request account deletion</b>
+              <small>Customer and business accounts</small>
+              <em>Send a verified deletion request to Perklyn Support</em>
             </span>
             <Icon name="chevron" size={18} />
           </button>
@@ -7445,5 +7594,7 @@ export default function App() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/"
   if (path === "/dowload" || path === "/download") return <DownloadPage />
   if (path === "/organization") return <OrganizationPage />
+  if (path === "/delete-account-request")
+    return <DeleteAccountRequestPage />
   return <PerklynApp />
 }

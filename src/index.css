@@ -423,6 +423,22 @@ button {
   transform: translateY(-1px);
 }
 
+.support-options > button.account-delete-option {
+  border-color: #f0d3da;
+  color: #7c3046;
+  background: #fff9fa;
+}
+
+.support-options > button.account-delete-option:hover {
+  border-color: #e5a8b8;
+  background: #fff2f5;
+}
+
+.support-options > button.account-delete-option i {
+  color: #ffe7ed;
+  background: #8d3550;
+}
+
 .support-options > button i {
   display: grid;
   width: 3rem;
@@ -469,6 +485,201 @@ button {
   background: #f0f5f2;
   font-size: .67rem;
   line-height: 1.6;
+}
+
+.delete-account-page {
+  min-height: 100vh;
+  padding: 1.25rem clamp(1rem, 4vw, 4rem) 4rem;
+  color: #30144f;
+  background:
+    radial-gradient(circle at 12% 12%, rgb(255 79 163 / 12%), transparent 30rem),
+    radial-gradient(circle at 88% 20%, rgb(123 35 199 / 12%), transparent 34rem),
+    linear-gradient(180deg, #fff 0%, #faf6fd 100%);
+}
+
+.delete-account-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(100%, 76rem);
+  margin: 0 auto;
+}
+
+.delete-account-nav > a:last-child {
+  padding: .65rem .9rem;
+  border: 1px solid #e7daef;
+  border-radius: 999px;
+  color: #684578;
+  background: rgb(255 255 255 / 72%);
+  font-size: .72rem;
+  font-weight: 850;
+}
+
+.delete-account-shell {
+  display: grid;
+  width: min(100%, 70rem);
+  grid-template-columns: minmax(0, .9fr) minmax(21rem, 1.1fr);
+  align-items: center;
+  gap: clamp(2rem, 6vw, 6rem);
+  margin: clamp(3rem, 9vh, 7rem) auto 0;
+}
+
+.delete-account-intro h1 {
+  max-width: 10ch;
+  margin-top: 1rem;
+  color: #341052;
+  font-size: clamp(2.7rem, 6vw, 5.4rem);
+  font-weight: 900;
+  letter-spacing: -.065em;
+  line-height: .94;
+}
+
+.delete-account-intro > p {
+  max-width: 35rem;
+  margin-top: 1.4rem;
+  color: #796985;
+  font-size: clamp(.95rem, 1.5vw, 1.08rem);
+  line-height: 1.75;
+}
+
+.delete-account-steps {
+  display: grid;
+  gap: .75rem;
+  margin-top: 2rem;
+}
+
+.delete-account-steps span {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  color: #60496c;
+  font-size: .78rem;
+  font-weight: 800;
+}
+
+.delete-account-steps b {
+  display: grid;
+  width: 1.9rem;
+  height: 1.9rem;
+  place-items: center;
+  border-radius: 999px;
+  color: white;
+  background: #7b23c7;
+  font-size: .68rem;
+}
+
+.delete-account-card {
+  display: grid;
+  gap: 1rem;
+  padding: clamp(1.4rem, 4vw, 2.25rem);
+  border: 1px solid rgb(123 35 199 / 12%);
+  border-radius: 1.6rem;
+  background: rgb(255 255 255 / 88%);
+  box-shadow: 0 2rem 6rem rgb(65 25 91 / 14%);
+  backdrop-filter: blur(20px);
+}
+
+.delete-account-card > div:first-child {
+  display: grid;
+  gap: .2rem;
+  margin-bottom: .35rem;
+}
+
+.delete-account-card > div:first-child span {
+  color: #a47b3b;
+  font-size: .65rem;
+  font-weight: 900;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.delete-account-card > div:first-child b {
+  color: #3d185c;
+  font-size: 1.25rem;
+}
+
+.delete-account-card label {
+  display: grid;
+  gap: .4rem;
+  color: #684e75;
+  font-size: .72rem;
+  font-weight: 850;
+}
+
+.delete-account-card label small {
+  color: #a293aa;
+  font-size: .62rem;
+  font-weight: 700;
+}
+
+.delete-account-card input,
+.delete-account-card select,
+.delete-account-card textarea {
+  width: 100%;
+  padding: .85rem .9rem;
+  border: 1px solid #e3d7ea;
+  border-radius: .8rem;
+  color: #3d2450;
+  background: white;
+  font: inherit;
+  font-weight: 650;
+  outline: none;
+}
+
+.delete-account-card input:focus,
+.delete-account-card select:focus,
+.delete-account-card textarea:focus {
+  border-color: #a744df;
+  box-shadow: 0 0 0 3px rgb(123 35 199 / 10%);
+}
+
+.delete-account-card textarea {
+  min-height: 7rem;
+  resize: vertical;
+}
+
+.delete-account-card > button {
+  justify-content: center;
+  width: 100%;
+}
+
+.delete-account-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: .65rem;
+  padding: .8rem;
+  border-radius: .8rem;
+  color: #5d5064;
+  background: #f8f3fa;
+}
+
+.delete-account-warning svg {
+  flex: 0 0 auto;
+  color: #7b23c7;
+}
+
+.delete-account-warning p,
+.delete-account-help {
+  color: #7b6a84;
+  font-size: .68rem;
+  line-height: 1.55;
+}
+
+.delete-account-help a {
+  color: #7b23c7;
+  font-weight: 850;
+  text-decoration: underline;
+}
+
+@media (max-width: 760px) {
+  .delete-account-shell {
+    grid-template-columns: 1fr;
+    margin-top: 3rem;
+  }
+
+  .delete-account-intro h1 {
+    max-width: 12ch;
+  }
 }
 
 .support-note svg {
