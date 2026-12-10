@@ -35,12 +35,23 @@ type AdminTier = {
   archivedAt?: string | null
   draftMonthlyPaise?: number | null
   draftAnnualPaise?: number | null
+  listMonthlyPaise?: number | null
+  discountPercent?: number
+  annualBillingMonths?: number
   prices: {
     id: string
     interval: "monthly" | "annual"
     amountPaise: number
+    currency: string
   }[]
 }
+
+const formatTierPrice = (minorUnits: number, currency = "USD") =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: 2,
+  }).format(minorUnits / 100)
 
 type AdminCustomer = {
   id: string
@@ -858,7 +869,7 @@ export default function AdminPortal() {
               </fieldset>
               <div className="admin-tier-prices">
                 <label>
-                  Monthly final price ₹
+                  Monthly final price $
                   <input
                     type="number"
                     min=".01"
@@ -873,7 +884,7 @@ export default function AdminPortal() {
                   />
                 </label>
                 <label>
-                  Annual final price ₹
+                  Annual final price $
                   <input
                     type="number"
                     min=".01"
@@ -913,11 +924,25 @@ export default function AdminPortal() {
                     <small>{tier.description || "No description"}</small>
                   </div>
                   <p>{tier.entitlements.join(" · ")}</p>
+                  {Boolean(tier.discountPercent) && (
+                    <p className="admin-tier-offer">
+                      <strong>{tier.discountPercent}% off</strong>
+                      {tier.listMonthlyPaise
+                        ? ` ${formatTierPrice(tier.listMonthlyPaise)} monthly list price`
+                        : ""}
+                      {tier.annualBillingMonths === 10
+                        ? " · Annual billing charges 10 months and includes 2 months free"
+                        : ""}
+                    </p>
+                  )}
                   <div className="admin-tier-price-list">
                     {tier.prices.length > 0
                       ? tier.prices.map((price) => (
                           <span key={price.id}>
-                            ₹{(price.amountPaise / 100).toLocaleString("en-IN")}{" "}
+                            {formatTierPrice(
+                              price.amountPaise,
+                              price.currency,
+                            )}{" "}
                             / {price.interval}
                           </span>
                         ))

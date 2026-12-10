@@ -123,14 +123,38 @@ const razorpayRequest = async (
     },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   })
-  const result = await response.json().catch(() => ({}))
-  if (!response.ok)
+  const responseText = await response.text()
+  let result: any = {}
+  try {
+    result = responseText ? JSON.parse(responseText) : {}
+  } catch {
+    result = {}
+  }
+  if (!response.ok) {
+    const errorDetails =
+      typeof result?.error === "string"
+        ? result.error
+        : result?.error?.description ??
+          result?.error?.reason ??
+          result?.message ??
+          ""
+    const errorCode =
+      typeof result?.error === "object" ? cleanText(result.error.code, 80) : ""
+    const safeDetails = cleanText(errorDetails, 240)
+    const statusLabel = `HTTP ${response.status}${errorCode ? ` · ${errorCode}` : ""}`
+    console.error("Razorpay API request failed", {
+      path,
+      method: options.method ?? "GET",
+      status: response.status,
+      code: errorCode || undefined,
+      details: safeDetails || undefined,
+    })
     throw new Error(
-      cleanText(
-        result?.error?.description ?? result?.error?.reason ?? "Razorpay request failed.",
-        240,
-      ),
+      safeDetails
+        ? `Razorpay ${statusLabel}: ${safeDetails}`
+        : `Razorpay request failed (${statusLabel}). Check that the API credentials and USD subscriptions are enabled for this account.`,
     )
+  }
   return result
 }
 const hmacSha256 = async (value: string, secret: string) => {
@@ -1036,13 +1060,18 @@ const tierResponse = (tier: any, prices: any[] = []) => ({
       : Number(tier.draft_monthly_paise),
   draftAnnualPaise:
     tier.draft_annual_paise == null ? null : Number(tier.draft_annual_paise),
+  listMonthlyPaise:
+    tier.list_monthly_paise == null ? null : Number(tier.list_monthly_paise),
+  discountPercent: Number(tier.discount_percent ?? 0),
+  annualBillingMonths: Number(tier.annual_billing_months ?? 12),
+  sortOrder: Number(tier.sort_order ?? 100),
   prices: prices
     .filter((price: any) => price.tier_id === tier.id && !price.retired_at)
     .map((price: any) => ({
       id: price.id,
       interval: price.interval,
       amountPaise: Number(price.amount_paise),
-      currency: price.currency,
+      currency: price.currency ?? "USD",
       taxInclusive: Boolean(price.tax_inclusive),
     })),
 })
@@ -1054,6 +1083,7 @@ const loadPublishedTiers = async () => {
       .select("*")
       .eq("published", true)
       .is("archived_at", null)
+      .order("sort_order")
       .order("created_at"),
     adminClient()
       .from("subscription_tier_prices")
@@ -1082,7 +1112,11 @@ app.get(`${prefix}/admin/subscription-tiers`, async (c) => {
   const session = await authenticatedAdmin(c)
   if (!session) return c.json({ error: "Admin session expired." }, 401)
   const [tierResult, priceResult] = await Promise.all([
-    adminClient().from("subscription_tiers").select("*").order("created_at"),
+    adminClient()
+      .from("subscription_tiers")
+      .select("*")
+      .order("sort_order")
+      .order("created_at"),
     adminClient().from("subscription_tier_prices").select("*"),
   ])
   if (tierResult.error) throw tierResult.error
@@ -1204,6 +1238,7 @@ app.post(`${prefix}/admin/subscription-tiers/:id/publish`, async (c) => {
       const existing = (activePrices ?? []).find(
         (price: any) =>
           price.interval === interval &&
+          price.currency === "USD" &&
           Number(price.amount_paise) === Number(amount),
       )
       if (existing) {
@@ -1219,7 +1254,7 @@ app.post(`${prefix}/admin/subscription-tiers/:id/publish`, async (c) => {
             name: `Perklyn ${tier.name} ${interval}`,
             description: cleanText(tier.description, 240),
             amount: Number(amount),
-            currency: "INR",
+            currency: "USD",
           },
           notes: { perklyn_tier_id: tier.id, interval },
         },
@@ -1646,6 +1681,7 @@ app.post(`${prefix}/business-signup/preflight`, async (c) => {
         name: price.subscription_tiers.name,
         interval: price.interval,
         amountPaise: Number(price.amount_paise),
+        currency: price.currency ?? "USD",
       },
     })
   } catch (error: any) {
@@ -1682,6 +1718,7 @@ app.get(`${prefix}/business-signup/pending/:token`, async (c) => {
       tierName: pending.subscription_tier_prices?.subscription_tiers?.name ?? "",
       interval: pending.subscription_tier_prices?.interval,
       amountPaise: Number(pending.subscription_tier_prices?.amount_paise ?? 0),
+      currency: pending.subscription_tier_prices?.currency ?? "USD",
     },
   })
 })
@@ -2016,7 +2053,7 @@ const ownerSubscription = async (userId: string, businessId?: number) => {
   let query = adminClient()
     .from("business_subscriptions")
     .select(
-      "*,subscription_tiers(name,description,entitlements),subscription_tier_prices(amount_paise,interval)",
+      "*,subscription_tiers(name,description,entitlements),subscription_tier_prices(amount_paise,interval,currency)",
     )
     .eq("owner_user_id", userId)
   if (businessId) query = query.eq("business_id", businessId)
@@ -2065,6 +2102,7 @@ app.get(`${prefix}/subscription/me`, async (c) => {
       amountPaise: Number(
         subscription.subscription_tier_prices?.amount_paise ?? 0,
       ),
+      currency: subscription.subscription_tier_prices?.currency ?? "USD",
       description: subscription.subscription_tiers?.description ?? "",
     },
   })
@@ -2123,6 +2161,7 @@ app.post(`${prefix}/subscription/checkout`, async (c) => {
         name: price.subscription_tiers.name,
         interval: price.interval,
         amountPaise: Number(price.amount_paise),
+        currency: price.currency ?? "USD",
       },
     })
   } catch (error: any) {

@@ -10040,6 +10040,26 @@ html[data-theme="dark"] .app-last-updated {
   gap: .18rem;
 }
 
+.subscription-tier-heading {
+  display: flex !important;
+  grid-auto-flow: unset;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .4rem !important;
+}
+
+.subscription-tier-heading em {
+  padding: .16rem .4rem;
+  border-radius: 999px;
+  color: #6a237f;
+  background: #f2dcff;
+  font-size: .54rem;
+  font-style: normal;
+  font-weight: 900;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
 .subscription-tier-options > button small {
   color: #82728b;
   font-size: .65rem;
@@ -10051,6 +10071,17 @@ html[data-theme="dark"] .app-last-updated {
   color: #7b23c7;
   font-size: .92rem;
   text-align: right;
+}
+
+.subscription-tier-options > button strong del {
+  color: #9d91a4;
+  font-size: .65rem;
+  font-weight: 700;
+}
+
+.subscription-tier-saving {
+  color: #277557 !important;
+  font-weight: 850;
 }
 
 .subscription-tier-options > button strong small {
@@ -10253,6 +10284,19 @@ html[data-theme="dark"] .app-last-updated {
 .admin-tier-list article small {
   color: rgb(255 255 255 / 66%);
   font-size: .7rem;
+}
+
+.admin-tier-list article .admin-tier-offer {
+  padding: .65rem .75rem;
+  border: 1px solid rgb(183 255 218 / 16%);
+  border-radius: .7rem;
+  color: #c9ffe3;
+  background: rgb(43 171 107 / 10%);
+  line-height: 1.5;
+}
+
+.admin-tier-offer strong {
+  color: #8fffc3;
 }
 
 .admin-tier-price-list {

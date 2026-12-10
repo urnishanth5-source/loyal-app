@@ -39,18 +39,31 @@ type SubscriptionTier = {
   name: string
   description: string
   entitlements: string[]
+  listMonthlyPaise?: number | null
+  discountPercent?: number
+  annualBillingMonths?: number
   prices: {
     id: string
     interval: "monthly" | "annual"
     amountPaise: number
+    currency: string
   }[]
 }
-const formatSubscriptionPrice = (paise: number) =>
+const formatSubscriptionPrice = (minorUnits: number, currency = "USD") =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
-    currency: "INR",
+    currency,
     maximumFractionDigits: 2,
-  }).format(paise / 100)
+  }).format(minorUnits / 100)
+const subscriptionListPrice = (
+  tier: SubscriptionTier,
+  interval: "monthly" | "annual",
+) => {
+  if (!tier.listMonthlyPaise || !tier.discountPercent) return null
+  return interval === "annual"
+    ? tier.listMonthlyPaise * 12
+    : tier.listMonthlyPaise
+}
 type RazorpayCheckoutDetails = {
   keyId: string
   subscriptionId: string
@@ -58,7 +71,12 @@ type RazorpayCheckoutDetails = {
   ownerName: string
   phone: string
   email: string
-  tier: { name: string; interval: string; amountPaise: number }
+  tier: {
+    name: string
+    interval: string
+    amountPaise: number
+    currency: string
+  }
 }
 const openRazorpayCheckout = async (checkout: RazorpayCheckoutDetails) => {
   if (!(window as any).Razorpay) {
@@ -148,6 +166,7 @@ type BusinessSubscription = {
   graceEndsAt?: string | null
   cancelAtPeriodEnd?: boolean
   amountPaise?: number
+  currency?: string
   tierPriceId?: string
   accessOverride?: string
 }
@@ -1179,7 +1198,12 @@ function SignIn({
           ownerName: string
           phone: string
           email: string
-          tier: { name: string; interval: string; amountPaise: number }
+          tier: {
+            name: string
+            interval: string
+            amountPaise: number
+            currency: string
+          }
         }>("/business-signup/preflight", {
           method: "POST",
           body: JSON.stringify({
@@ -1744,14 +1768,42 @@ function SignIn({
                                 }
                               >
                                 <span>
-                                  <b>{tier.name}</b>
+                                  <span className="subscription-tier-heading">
+                                    <b>{tier.name}</b>
+                                    {Boolean(tier.discountPercent) && (
+                                      <em>{tier.discountPercent}% off</em>
+                                    )}
+                                  </span>
                                   <small>
                                     {tier.description ||
                                       tier.entitlements.join(" · ")}
                                   </small>
+                                  {price.interval === "annual" &&
+                                    tier.annualBillingMonths === 10 && (
+                                      <small className="subscription-tier-saving">
+                                        Pay for 10 months · get 2 months free
+                                      </small>
+                                    )}
                                 </span>
                                 <strong>
-                                  {formatSubscriptionPrice(price.amountPaise)}
+                                  {subscriptionListPrice(
+                                    tier,
+                                    price.interval,
+                                  ) && (
+                                    <del>
+                                      {formatSubscriptionPrice(
+                                        subscriptionListPrice(
+                                          tier,
+                                          price.interval,
+                                        )!,
+                                        price.currency,
+                                      )}
+                                    </del>
+                                  )}
+                                  {formatSubscriptionPrice(
+                                    price.amountPaise,
+                                    price.currency,
+                                  )}
                                   <small>
                                     /{price.interval === "monthly" ? "mo" : "yr"}
                                   </small>
@@ -2218,7 +2270,14 @@ function BusinessSubscriptionDialog({
                     tier.prices.map((price) => (
                       <option key={price.id} value={price.id}>
                         {tier.name} · {price.interval} ·{" "}
-                        {formatSubscriptionPrice(price.amountPaise)}
+                        {formatSubscriptionPrice(
+                          price.amountPaise,
+                          price.currency,
+                        )}
+                        {price.interval === "annual" &&
+                        tier.annualBillingMonths === 10
+                          ? " · 2 months free"
+                          : ""}
                       </option>
                     )),
                   )}
