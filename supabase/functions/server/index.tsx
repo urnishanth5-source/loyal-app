@@ -3,6 +3,13 @@ import { cors } from "npm:hono/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
+import {
+  allSubscriptionCapabilities,
+  resolveSubscriptionAccess,
+  safeEntitlements,
+  subscriptionCapabilities,
+  type SubscriptionCapability,
+} from "./subscription_access.ts"
 
 const app = new Hono()
 const prefix = "/make-server-3a123995"
@@ -93,6 +100,103 @@ const secureTextEqual = async (left: string, right: string) => {
   return difference === 0
 }
 
+const threeDaysMs = 3 * 24 * 60 * 60 * 1000
+const razorpayCredentials = () => {
+  const keyId = Deno.env.get("RAZORPAY_KEY_ID")?.trim() ?? ""
+  const keySecret = Deno.env.get("RAZORPAY_KEY_SECRET")?.trim() ?? ""
+  if (!keyId || !keySecret)
+    throw new Error(
+      "Razorpay is not configured. Add the Razorpay Key ID and Key Secret in Make Settings.",
+    )
+  return { keyId, keySecret }
+}
+const razorpayRequest = async (
+  path: string,
+  options: { method?: string; body?: unknown } = {},
+) => {
+  const { keyId, keySecret } = razorpayCredentials()
+  const response = await fetch(`https://api.razorpay.com/v1${path}`, {
+    method: options.method ?? "GET",
+    headers: {
+      Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`,
+      "Content-Type": "application/json",
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok)
+    throw new Error(
+      cleanText(
+        result?.error?.description ?? result?.error?.reason ?? "Razorpay request failed.",
+        240,
+      ),
+    )
+  return result
+}
+const hmacSha256 = async (value: string, secret: string) => {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  )
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(value),
+  )
+  return Array.from(new Uint8Array(signature))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+}
+const validUuid = (value: unknown) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    String(value ?? ""),
+  )
+const subscriptionForBusiness = async (businessId: number) => {
+  const { data, error } = await adminClient()
+    .from("business_subscriptions")
+    .select("*,subscription_tiers(name,entitlements)")
+    .eq("business_id", businessId)
+    .maybeSingle()
+  if (error) {
+    if (
+      error.message?.includes("business_subscriptions") ||
+      error.code === "42P01"
+    )
+      return null
+    throw error
+  }
+  return data
+}
+const effectiveSubscriptionAccess = async (
+  businessId: number,
+  capability?: SubscriptionCapability,
+) => {
+  const subscription = await subscriptionForBusiness(businessId)
+  return resolveSubscriptionAccess(subscription, capability)
+}
+const subscriptionResponse = (access: any) => {
+  const subscription = access?.subscription
+  return {
+    required: Boolean(subscription?.payment_required),
+    effectiveAccess: Boolean(access?.active),
+    exempt: Boolean(access?.exempt),
+    reason: String(access?.reason ?? ""),
+    signupMethod: subscription?.signup_method ?? "grandfathered",
+    status: subscription?.status ?? "exempt",
+    tierName: subscription?.subscription_tiers?.name ?? "",
+    entitlements: access?.entitlements ?? allSubscriptionCapabilities,
+    interval: subscription?.interval ?? null,
+    currentPeriodEnd: subscription?.current_period_end ?? null,
+    graceEndsAt: subscription?.grace_ends_at ?? null,
+    cancelAtPeriodEnd: Boolean(subscription?.cancel_at_period_end),
+    accessOverride: subscription?.access_override ?? "none",
+    pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
+  }
+}
+
 const sanitizeStateValue = (
   value: unknown,
   depth = 0,
@@ -153,28 +257,48 @@ const businessStatus = async (businessId: number) =>
   }
 
 const activeBusiness = async (businessId: number) => {
-  const [business, status] = await Promise.all([
+  const [business, status, subscriptionAccess] = await Promise.all([
     kv.get(`business:${businessId}`),
     businessStatus(businessId),
+    effectiveSubscriptionAccess(businessId),
   ])
-  return business && !status.paused ? business : null
+  return business && !status.paused && subscriptionAccess.active
+    ? business
+    : null
 }
 
 const partitionBusinessAccess = async (businesses: any[]) => {
   const checked = await Promise.all(
     businesses.map(async (business: any) => {
-      const status = await businessStatus(Number(business.id))
-      return { business, status, paused: Boolean(status.paused) }
+      const [status, subscriptionAccess] = await Promise.all([
+        businessStatus(Number(business.id)),
+        effectiveSubscriptionAccess(Number(business.id)),
+      ])
+      return {
+        business,
+        status,
+        subscriptionAccess,
+        paused: Boolean(status.paused),
+        restricted: !status.paused && !subscriptionAccess.active,
+      }
     }),
   )
   return {
     active: checked
-      .filter((item) => !item.paused)
+      .filter((item) => !item.paused && !item.restricted)
       .map((item) => ({
         ...item.business,
         billingEnabled: item.status.billingEnabled !== false,
+        subscription: subscriptionResponse(item.subscriptionAccess),
       })),
     paused: checked.filter((item) => item.paused).map((item) => item.business),
+    restricted: checked
+      .filter((item) => item.restricted)
+      .map((item) => ({
+        ...item.business,
+        billingEnabled: item.status.billingEnabled !== false,
+        subscription: subscriptionResponse(item.subscriptionAccess),
+      })),
   }
 }
 
@@ -421,13 +545,18 @@ const billingAccessMessage =
 const ownedBusiness = async (
   businessId: number,
   userId: string,
-  capability?: "billing",
+  capability?: SubscriptionCapability,
 ) => {
-  const business = await activeBusiness(businessId)
+  const business = await kv.get(`business:${businessId}`)
   if (business?._ownerId !== userId) return null
+  const [status, subscriptionAccess] = await Promise.all([
+    businessStatus(businessId),
+    effectiveSubscriptionAccess(businessId, capability),
+  ])
+  if (status.paused || !subscriptionAccess.active) return null
   if (
-    capability === "billing" &&
-    (await businessStatus(businessId)).billingEnabled === false
+    ["billing", "accounts"].includes(String(capability)) &&
+    status.billingEnabled === false
   )
     return null
   return business
@@ -893,6 +1022,257 @@ app.post(`${prefix}/admin/logout`, async (c) => {
   return c.json({ signedOut: true })
 })
 
+const tierResponse = (tier: any, prices: any[] = []) => ({
+  id: tier.id,
+  name: tier.name,
+  slug: tier.slug,
+  description: tier.description ?? "",
+  entitlements: safeEntitlements(tier.entitlements),
+  published: Boolean(tier.published),
+  archivedAt: tier.archived_at ?? null,
+  draftMonthlyPaise:
+    tier.draft_monthly_paise == null
+      ? null
+      : Number(tier.draft_monthly_paise),
+  draftAnnualPaise:
+    tier.draft_annual_paise == null ? null : Number(tier.draft_annual_paise),
+  prices: prices
+    .filter((price: any) => price.tier_id === tier.id && !price.retired_at)
+    .map((price: any) => ({
+      id: price.id,
+      interval: price.interval,
+      amountPaise: Number(price.amount_paise),
+      currency: price.currency,
+      taxInclusive: Boolean(price.tax_inclusive),
+    })),
+})
+
+const loadPublishedTiers = async () => {
+  const [tierResult, priceResult] = await Promise.all([
+    adminClient()
+      .from("subscription_tiers")
+      .select("*")
+      .eq("published", true)
+      .is("archived_at", null)
+      .order("created_at"),
+    adminClient()
+      .from("subscription_tier_prices")
+      .select("*")
+      .is("retired_at", null),
+  ])
+  if (tierResult.error) {
+    if (
+      tierResult.error.message?.includes("subscription_tiers") ||
+      tierResult.error.code === "42P01"
+    )
+      return []
+    throw tierResult.error
+  }
+  if (priceResult.error) throw priceResult.error
+  return (tierResult.data ?? [])
+    .map((tier: any) => tierResponse(tier, priceResult.data ?? []))
+    .filter((tier: any) => tier.prices.length > 0)
+}
+
+app.get(`${prefix}/subscription/tiers`, async (c) =>
+  c.json({ tiers: await loadPublishedTiers() }),
+)
+
+app.get(`${prefix}/admin/subscription-tiers`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  const [tierResult, priceResult] = await Promise.all([
+    adminClient().from("subscription_tiers").select("*").order("created_at"),
+    adminClient().from("subscription_tier_prices").select("*"),
+  ])
+  if (tierResult.error) throw tierResult.error
+  if (priceResult.error) throw priceResult.error
+  return c.json({
+    tiers: (tierResult.data ?? []).map((tier: any) =>
+      tierResponse(tier, priceResult.data ?? []),
+    ),
+  })
+})
+
+const tierInput = (body: any) => {
+  const name = cleanText(body.name, 80)
+  const description = cleanText(body.description, 300)
+  const entitlements = safeEntitlements(body.entitlements)
+  const slug =
+    cleanText(body.slug || name, 80)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || `tier-${Date.now()}`
+  const monthly = Number(body.monthlyPaise)
+  const annual = Number(body.annualPaise)
+  if (!name) throw new Error("Tier name is required.")
+  if (entitlements.length === 0)
+    throw new Error("Choose at least one included feature.")
+  if (
+    body.monthlyPaise != null &&
+    body.monthlyPaise !== "" &&
+    (!Number.isSafeInteger(monthly) || monthly <= 0)
+  )
+    throw new Error("Enter a valid monthly price.")
+  if (
+    body.annualPaise != null &&
+    body.annualPaise !== "" &&
+    (!Number.isSafeInteger(annual) || annual <= 0)
+  )
+    throw new Error("Enter a valid annual price.")
+  return {
+    name,
+    slug,
+    description,
+    entitlements,
+    draft_monthly_paise:
+      body.monthlyPaise == null || body.monthlyPaise === "" ? null : monthly,
+    draft_annual_paise:
+      body.annualPaise == null || body.annualPaise === "" ? null : annual,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+app.post(`${prefix}/admin/subscription-tiers`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  try {
+    const input = tierInput(await c.req.json())
+    const { data, error } = await adminClient()
+      .from("subscription_tiers")
+      .insert(input)
+      .select("*")
+      .single()
+    if (error) throw error
+    return c.json({ tier: tierResponse(data) }, 201)
+  } catch (error: any) {
+    return c.json({ error: error?.message ?? "Unable to create tier." }, 400)
+  }
+})
+
+app.put(`${prefix}/admin/subscription-tiers/:id`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  if (!validUuid(c.req.param("id")))
+    return c.json({ error: "Invalid tier ID." }, 400)
+  try {
+    const input = tierInput(await c.req.json())
+    const { data, error } = await adminClient()
+      .from("subscription_tiers")
+      .update(input)
+      .eq("id", c.req.param("id"))
+      .select("*")
+      .single()
+    if (error) throw error
+    return c.json({ tier: tierResponse(data) })
+  } catch (error: any) {
+    return c.json({ error: error?.message ?? "Unable to update tier." }, 400)
+  }
+})
+
+app.post(`${prefix}/admin/subscription-tiers/:id/publish`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  if (!validUuid(c.req.param("id")))
+    return c.json({ error: "Invalid tier ID." }, 400)
+  try {
+    const { data: tier, error: tierError } = await adminClient()
+      .from("subscription_tiers")
+      .select("*")
+      .eq("id", c.req.param("id"))
+      .single()
+    if (tierError) throw tierError
+    if (
+      safeEntitlements(tier.entitlements).length === 0 ||
+      (!tier.draft_monthly_paise && !tier.draft_annual_paise)
+    )
+      throw new Error(
+        "Add at least one feature and a monthly or annual price before publishing.",
+      )
+    const { data: activePrices, error: priceError } = await adminClient()
+      .from("subscription_tier_prices")
+      .select("*")
+      .eq("tier_id", tier.id)
+      .is("retired_at", null)
+    if (priceError) throw priceError
+    const nextPrices: any[] = []
+    for (const [interval, amount] of [
+      ["monthly", tier.draft_monthly_paise],
+      ["annual", tier.draft_annual_paise],
+    ] as const) {
+      if (!amount) continue
+      const existing = (activePrices ?? []).find(
+        (price: any) =>
+          price.interval === interval &&
+          Number(price.amount_paise) === Number(amount),
+      )
+      if (existing) {
+        nextPrices.push(existing)
+        continue
+      }
+      const plan = await razorpayRequest("/plans", {
+        method: "POST",
+        body: {
+          period: interval === "monthly" ? "monthly" : "yearly",
+          interval: 1,
+          item: {
+            name: `Perklyn ${tier.name} ${interval}`,
+            description: cleanText(tier.description, 240),
+            amount: Number(amount),
+            currency: "INR",
+          },
+          notes: { perklyn_tier_id: tier.id, interval },
+        },
+      })
+      const { data: inserted, error: insertError } = await adminClient().rpc(
+        "perklyn_publish_subscription_price",
+        {
+          p_tier_id: tier.id,
+          p_interval: interval,
+          p_amount_paise: Number(amount),
+          p_razorpay_plan_id: plan.id,
+        },
+      )
+      if (insertError) throw insertError
+      nextPrices.push(inserted)
+    }
+    const keepIds = nextPrices.map((price) => price.id)
+    for (const price of activePrices ?? []) {
+      if (!keepIds.includes(price.id))
+        await adminClient()
+          .from("subscription_tier_prices")
+          .update({ retired_at: new Date().toISOString() })
+          .eq("id", price.id)
+    }
+    const { data: savedTier, error: saveError } = await adminClient()
+      .from("subscription_tiers")
+      .update({
+        published: true,
+        archived_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", tier.id)
+      .select("*")
+      .single()
+    if (saveError) throw saveError
+    return c.json({ tier: tierResponse(savedTier, nextPrices) })
+  } catch (error: any) {
+    return c.json({ error: error?.message ?? "Unable to publish tier." }, 400)
+  }
+})
+
+app.post(`${prefix}/admin/subscription-tiers/:id/archive`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  const now = new Date().toISOString()
+  const { error } = await adminClient()
+    .from("subscription_tiers")
+    .update({ published: false, archived_at: now, updated_at: now })
+    .eq("id", c.req.param("id"))
+  if (error) throw error
+  return c.json({ archived: true })
+})
+
 app.get(`${prefix}/admin/businesses`, async (c) => {
   const session = await authenticatedAdmin(c)
   if (!session) return c.json({ error: "Admin session expired." }, 401)
@@ -908,11 +1288,12 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
   )
   const businesses = await Promise.all(
     uniqueBusinesses.map(async (business: any) => {
-      const [status, owner] = await Promise.all([
+      const [status, owner, subscriptionAccess] = await Promise.all([
         businessStatus(Number(business.id)),
         business._ownerId
           ? kv.get(`profile:${business._ownerId}`)
           : Promise.resolve(null),
+        effectiveSubscriptionAccess(Number(business.id)),
       ])
       return {
         id: Number(business.id),
@@ -924,6 +1305,7 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
         billingEnabled: status.billingEnabled !== false,
         pausedAt: status.pausedAt ?? null,
         updatedAt: status.updatedAt ?? null,
+        subscription: subscriptionResponse(subscriptionAccess),
       }
     }),
   )
@@ -1092,6 +1474,789 @@ app.put(`${prefix}/admin/businesses/:id/billing-access`, async (c) => {
   return c.json({ status })
 })
 
+app.put(
+  `${prefix}/admin/businesses/:id/subscription-requirement`,
+  async (c) => {
+    const session = await authenticatedAdmin(c)
+    if (!session) return c.json({ error: "Admin session expired." }, 401)
+    const businessId = Number(c.req.param("id"))
+    const business = await kv.get(`business:${businessId}`)
+    if (!business?._ownerId)
+      return c.json({ error: "Business owner was not found." }, 404)
+    const { required } = await c.req.json()
+    if (typeof required !== "boolean")
+      return c.json({ error: "Subscription requirement is invalid." }, 400)
+    const now = new Date()
+    const row = {
+      business_id: businessId,
+      owner_user_id: business._ownerId,
+      signup_method: required ? "admin_converted" : "code",
+      payment_required: required,
+      status: required ? "pending" : "exempt",
+      grace_ends_at: required
+        ? new Date(now.getTime() + threeDaysMs).toISOString()
+        : null,
+      access_override: "none",
+      updated_at: now.toISOString(),
+    }
+    const { error } = await adminClient()
+      .from("business_subscriptions")
+      .upsert(row, { onConflict: "business_id" })
+    if (error) throw error
+    return c.json({
+      subscription: subscriptionResponse(
+        await effectiveSubscriptionAccess(businessId),
+      ),
+    })
+  },
+)
+
+app.put(`${prefix}/admin/businesses/:id/subscription-override`, async (c) => {
+  const session = await authenticatedAdmin(c)
+  if (!session) return c.json({ error: "Admin session expired." }, 401)
+  const businessId = Number(c.req.param("id"))
+  const { override } = await c.req.json()
+  if (!["none", "force_active", "force_restricted"].includes(override))
+    return c.json({ error: "Invalid subscription override." }, 400)
+  const business = await kv.get(`business:${businessId}`)
+  if (!business?._ownerId)
+    return c.json({ error: "Business owner was not found." }, 404)
+  const existing = await subscriptionForBusiness(businessId)
+  if (!existing)
+    return c.json(
+      { error: "Enable subscription requirement before setting an override." },
+      409,
+    )
+  const { error } = await adminClient()
+    .from("business_subscriptions")
+    .update({
+      access_override: override,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("business_id", businessId)
+  if (error) throw error
+  return c.json({
+    subscription: subscriptionResponse(
+      await effectiveSubscriptionAccess(businessId),
+    ),
+  })
+})
+
+const razorpaySubscriptionStatus = (status: unknown) => {
+  const value = String(status ?? "")
+  if (["authenticated", "active", "pending", "halted", "cancelled", "completed"].includes(value))
+    return value === "pending" ? "past_due" : value
+  return "pending"
+}
+const unixDate = (value: unknown) => {
+  const seconds = Number(value)
+  return Number.isFinite(seconds) && seconds > 0
+    ? new Date(seconds * 1000).toISOString()
+    : null
+}
+const loadTierPrice = async (priceId: string) => {
+  const { data, error } = await adminClient()
+    .from("subscription_tier_prices")
+    .select("*,subscription_tiers(*)")
+    .eq("id", priceId)
+    .is("retired_at", null)
+    .single()
+  if (error || !data?.subscription_tiers?.published || data.subscription_tiers.archived_at)
+    throw new Error("The selected subscription price is no longer available.")
+  return data
+}
+
+app.post(`${prefix}/business-signup/preflight`, async (c) => {
+  try {
+    const body = await c.req.json()
+    const ownerName = cleanText(body.name, 120)
+    const businessName = cleanText(body.businessName, 160)
+    const phone = normalizePhone(String(body.phone ?? ""))
+    const email = String(body.email ?? "").trim().toLowerCase()
+    const tierPriceId = String(body.tierPriceId ?? "")
+    const deviceId = deviceIdentifier(c)
+    if (
+      !ownerName ||
+      !businessName ||
+      phone.length < 10 ||
+      phone.length > 15 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !validUuid(tierPriceId) ||
+      !deviceId
+    )
+      return c.json({ error: "Complete all business signup details." }, 400)
+    if (
+      !(await checkRateLimit(
+        "paid-signup",
+        `${requestIdentifier(c)}:${phone}`,
+        5,
+        60 * 60 * 1000,
+      ))
+    )
+      return c.json(
+        { error: "Too many signup attempts. Try again later." },
+        429,
+      )
+    if (await kv.get(`login:business:${phone}`))
+      return c.json(
+        { error: "A business account already exists for this phone number." },
+        409,
+      )
+    const price = await loadTierPrice(tierPriceId)
+    const razorpaySubscription = await razorpayRequest("/subscriptions", {
+      method: "POST",
+      body: {
+        plan_id: price.razorpay_plan_id,
+        total_count: price.interval === "monthly" ? 60 : 10,
+        customer_notify: 1,
+        notes: {
+          perklyn_tier_price_id: price.id,
+          business_name: businessName,
+          phone,
+        },
+      },
+    })
+    const token = randomToken()
+    const { data: pending, error } = await adminClient()
+      .from("pending_business_signups")
+      .insert({
+        token_hash: await hashText(token),
+        owner_name: ownerName,
+        business_name: businessName,
+        phone,
+        email,
+        tier_price_id: price.id,
+        razorpay_subscription_id: razorpaySubscription.id,
+        expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      })
+      .select("id")
+      .single()
+    if (error) throw error
+    const { keyId } = razorpayCredentials()
+    return c.json({
+      pendingId: pending.id,
+      token,
+      keyId,
+      subscriptionId: razorpaySubscription.id,
+      businessName,
+      ownerName,
+      phone,
+      email,
+      tier: {
+        name: price.subscription_tiers.name,
+        interval: price.interval,
+        amountPaise: Number(price.amount_paise),
+      },
+    })
+  } catch (error: any) {
+    return c.json(
+      { error: error?.message ?? "Unable to start subscription checkout." },
+      400,
+    )
+  }
+})
+
+const pendingSignupByToken = async (token: string) => {
+  if (!token || token.length > 200) return null
+  const { data, error } = await adminClient()
+    .from("pending_business_signups")
+    .select("*,subscription_tier_prices(*,subscription_tiers(*))")
+    .eq("token_hash", await hashText(token))
+    .maybeSingle()
+  if (error) throw error
+  return data
+}
+
+app.get(`${prefix}/business-signup/pending/:token`, async (c) => {
+  const pending = await pendingSignupByToken(c.req.param("token"))
+  if (!pending) return c.json({ error: "Pending signup was not found." }, 404)
+  return c.json({
+    pending: {
+      businessName: pending.business_name,
+      ownerName: pending.owner_name,
+      email: pending.email,
+      phone: pending.phone,
+      paymentStatus: pending.payment_status,
+      consumed: Boolean(pending.consumed_user_id),
+      expiresAt: pending.expires_at,
+      tierName: pending.subscription_tier_prices?.subscription_tiers?.name ?? "",
+      interval: pending.subscription_tier_prices?.interval,
+      amountPaise: Number(pending.subscription_tier_prices?.amount_paise ?? 0),
+    },
+  })
+})
+
+app.post(`${prefix}/business-signup/complete`, async (c) => {
+  try {
+    const body = await c.req.json()
+    const token = String(body.token ?? "")
+    const password = String(body.password ?? "")
+    const paymentId = cleanText(body.razorpayPaymentId, 120)
+    const pending = await pendingSignupByToken(token)
+    if (!pending) return c.json({ error: "Pending signup was not found." }, 404)
+    const subscriptionId =
+      cleanText(body.razorpaySubscriptionId, 120) ||
+      pending.razorpay_subscription_id ||
+      ""
+    const signature = cleanText(body.razorpaySignature, 256)
+    if (pending.consumed_user_id) {
+      const profile = await kv.get(`profile:${pending.consumed_user_id}`)
+      return c.json({ profile, duplicate: true })
+    }
+    if (
+      new Date(pending.expires_at).getTime() <= Date.now() &&
+      !pending.paid_at
+    )
+      return c.json({ error: "This signup checkout has expired." }, 410)
+    if (password.length < 10 || password.length > 128)
+      return c.json(
+        { error: "Password must contain between 10 and 128 characters." },
+        400,
+      )
+    if (subscriptionId !== pending.razorpay_subscription_id)
+      return c.json({ error: "Payment confirmation is incomplete." }, 400)
+    if (!pending.paid_at) {
+      if (!paymentId || !signature)
+        return c.json({ error: "Payment confirmation is incomplete." }, 400)
+      const { keySecret } = razorpayCredentials()
+      const expected = await hmacSha256(
+        `${paymentId}|${subscriptionId}`,
+        keySecret,
+      )
+      if (!(await secureTextEqual(signature, expected)))
+        return c.json({ error: "Payment signature verification failed." }, 403)
+    }
+    const razorpaySubscription = await razorpayRequest(
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    )
+    if (
+      razorpaySubscription.id !== subscriptionId ||
+      !["authenticated", "active"].includes(razorpaySubscription.status)
+    )
+      return c.json(
+        { error: "Razorpay has not confirmed this subscription payment." },
+        409,
+      )
+    const existingLogin = await kv.get(`login:business:${pending.phone}`)
+    if (existingLogin?.userId) {
+      const existingProfile = await kv.get(`profile:${existingLogin.userId}`)
+      if (existingProfile?.email === pending.email) {
+        const now = new Date().toISOString()
+        await adminClient()
+          .from("pending_business_signups")
+          .update({
+            consumed_user_id: existingLogin.userId,
+            consumed_at: now,
+            paid_at: pending.paid_at ?? now,
+            payment_status: "paid",
+            updated_at: now,
+          })
+          .eq("id", pending.id)
+        return c.json({ profile: existingProfile, duplicate: true })
+      }
+      return c.json(
+        { error: "A business account already exists for this phone number." },
+        409,
+      )
+    }
+    const deviceId = deviceIdentifier(c)
+    if (!deviceId)
+      return c.json({ error: "This device could not be verified." }, 400)
+    const deviceSignupKey = `signup-device:${await hashText(deviceId)}`
+    const storedDeviceSignups = await kv.get(deviceSignupKey)
+    const deviceAccountIds = Array.from(
+      new Set(
+        (Array.isArray(storedDeviceSignups?.accountIds)
+          ? storedDeviceSignups.accountIds
+          : []
+        )
+          .map((value: unknown) => cleanText(value, 80))
+          .filter(Boolean),
+      ),
+    )
+    if (deviceAccountIds.length >= 5)
+      return c.json(
+        { error: "This device has reached the limit of 5 new accounts." },
+        429,
+      )
+    const { data: authResult, error: authError } =
+      await adminClient().auth.admin.createUser({
+        email: pending.email,
+        password,
+        email_confirm: true,
+        user_metadata: {
+          role: "business",
+          name: pending.owner_name,
+          phone: pending.phone,
+          email: pending.email,
+          businessName: pending.business_name,
+          signupMethod: "razorpay",
+        },
+      })
+    if (authError) {
+      await adminClient()
+        .from("pending_business_signups")
+        .update({
+          paid_at: new Date().toISOString(),
+          payment_status: "paid",
+          support_review_reason: authError.message,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", pending.id)
+      throw authError
+    }
+    const profile = {
+      id: authResult.user.id,
+      role: "business",
+      name: pending.owner_name,
+      phone: pending.phone,
+      email: pending.email,
+      businessName: pending.business_name,
+      signupMethod: "razorpay",
+      createdAt: new Date().toISOString(),
+    }
+    await kv.mset(
+      [
+        `profile:${authResult.user.id}`,
+        `login:business:${pending.phone}`,
+        deviceSignupKey,
+      ],
+      [
+        profile,
+        { email: pending.email, userId: authResult.user.id },
+        {
+          accountIds: [...deviceAccountIds, authResult.user.id],
+          count: deviceAccountIds.length + 1,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    )
+    const price = pending.subscription_tier_prices
+    const now = new Date().toISOString()
+    const { error: subscriptionError } = await adminClient()
+      .from("business_subscriptions")
+      .insert({
+        owner_user_id: authResult.user.id,
+        signup_method: "razorpay",
+        payment_required: true,
+        tier_id: price.tier_id,
+        tier_price_id: price.id,
+        interval: price.interval,
+        razorpay_subscription_id: subscriptionId,
+        status: razorpaySubscriptionStatus(razorpaySubscription.status),
+        current_period_start: unixDate(razorpaySubscription.current_start),
+        current_period_end: unixDate(razorpaySubscription.current_end),
+      })
+    if (subscriptionError) {
+      await adminClient().auth.admin.deleteUser(authResult.user.id, false)
+      await Promise.all([
+        kv.del(`profile:${authResult.user.id}`),
+        kv.del(`login:business:${pending.phone}`),
+        kv.set(deviceSignupKey, {
+          ...storedDeviceSignups,
+          accountIds: deviceAccountIds,
+          count: deviceAccountIds.length,
+          updatedAt: new Date().toISOString(),
+        }),
+      ])
+      throw subscriptionError
+    }
+    await adminClient()
+      .from("pending_business_signups")
+      .update({
+        payment_status: "paid",
+        paid_at: now,
+        consumed_user_id: authResult.user.id,
+        consumed_at: now,
+        updated_at: now,
+      })
+      .eq("id", pending.id)
+    background(
+      sendWelcomeEmail({
+        userId: authResult.user.id,
+        name: pending.owner_name,
+        email: pending.email,
+        role: "business",
+      }),
+    )
+    return c.json({ profile }, 201)
+  } catch (error: any) {
+    return c.json(
+      { error: error?.message ?? "Unable to complete business signup." },
+      400,
+    )
+  }
+})
+
+app.post(`${prefix}/payments/razorpay/webhook`, async (c) => {
+  const rawBody = await c.req.text()
+  const suppliedSignature = c.req.header("X-Razorpay-Signature") ?? ""
+  const webhookSecret = Deno.env.get("RAZORPAY_WEBHOOK_SECRET")?.trim() ?? ""
+  if (!webhookSecret)
+    return c.json({ error: "Razorpay webhook is not configured." }, 503)
+  const expectedSignature = await hmacSha256(rawBody, webhookSecret)
+  if (!(await secureTextEqual(suppliedSignature, expectedSignature)))
+    return c.json({ error: "Invalid webhook signature." }, 401)
+  let payload: any
+  try {
+    payload = JSON.parse(rawBody)
+  } catch {
+    return c.json({ error: "Invalid webhook payload." }, 400)
+  }
+  const subscription =
+    payload?.payload?.subscription?.entity ??
+    payload?.payload?.payment?.entity?.subscription_id ??
+    payload?.payload?.payment?.entity?.subscription
+  const subscriptionId =
+    typeof subscription === "string" ? subscription : subscription?.id
+  const payment = payload?.payload?.payment?.entity
+  const eventId =
+    c.req.header("X-Razorpay-Event-Id") ||
+    (await hashText(
+      `${payload.event}:${subscriptionId ?? ""}:${payment?.id ?? ""}:${payload.created_at ?? ""}`,
+    ))
+  const { data: existing } = await adminClient()
+    .from("razorpay_webhook_events")
+    .select("event_id,processing_status")
+    .eq("event_id", eventId)
+    .maybeSingle()
+  if (existing?.processing_status === "processed")
+    return c.json({ accepted: true, duplicate: true })
+  await adminClient().from("razorpay_webhook_events").upsert({
+    event_id: eventId,
+    event_type: cleanText(payload.event, 120),
+    razorpay_subscription_id: subscriptionId ?? null,
+    razorpay_payment_id: payment?.id ?? null,
+    payload,
+    processing_status: "received",
+  })
+  try {
+    if (subscriptionId) {
+      const entity =
+        typeof subscription === "object"
+          ? subscription
+          : await razorpayRequest(
+              `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+            )
+      const status = razorpaySubscriptionStatus(entity.status)
+      const eventName = String(payload.event ?? "")
+      const now = new Date()
+      const update: any = {
+        status: eventName.includes("payment.failed") ? "past_due" : status,
+        current_period_start: unixDate(entity.current_start),
+        current_period_end: unixDate(entity.current_end),
+        updated_at: now.toISOString(),
+      }
+      const planId =
+        typeof entity.plan_id === "string" ? entity.plan_id : entity.plan_id?.id
+      if (planId && ["authenticated", "active"].includes(status)) {
+        const { data: appliedPrice } = await adminClient()
+          .from("subscription_tier_prices")
+          .select("id,tier_id,interval")
+          .eq("razorpay_plan_id", planId)
+          .maybeSingle()
+        if (appliedPrice) {
+          update.tier_id = appliedPrice.tier_id
+          update.tier_price_id = appliedPrice.id
+          update.interval = appliedPrice.interval
+          update.pending_tier_price_id = null
+          update.change_scheduled_at = null
+        }
+      }
+      if (
+        status === "past_due" ||
+        status === "halted" ||
+        eventName.includes("payment.failed")
+      )
+        update.grace_ends_at = new Date(
+          now.getTime() + threeDaysMs,
+        ).toISOString()
+      if (["authenticated", "active"].includes(status))
+        update.grace_ends_at = null
+      if (status === "cancelled") {
+        update.cancelled_at = now.toISOString()
+        update.cancel_at_period_end = false
+      }
+      await adminClient()
+        .from("business_subscriptions")
+        .update(update)
+        .eq("razorpay_subscription_id", subscriptionId)
+      if (["authenticated", "active"].includes(status))
+        await adminClient()
+          .from("pending_business_signups")
+          .update({
+            payment_status: "paid",
+            paid_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          })
+          .eq("razorpay_subscription_id", subscriptionId)
+    }
+    await adminClient()
+      .from("razorpay_webhook_events")
+      .update({
+        processing_status: "processed",
+        processed_at: new Date().toISOString(),
+      })
+      .eq("event_id", eventId)
+    return c.json({ accepted: true })
+  } catch (error: any) {
+    await adminClient()
+      .from("razorpay_webhook_events")
+      .update({
+        processing_status: "failed",
+        processing_error: cleanText(error?.message, 500),
+        processed_at: new Date().toISOString(),
+      })
+      .eq("event_id", eventId)
+    return c.json({ error: "Webhook processing failed." }, 500)
+  }
+})
+
+const ownerSubscription = async (userId: string, businessId?: number) => {
+  let query = adminClient()
+    .from("business_subscriptions")
+    .select(
+      "*,subscription_tiers(name,description,entitlements),subscription_tier_prices(amount_paise,interval)",
+    )
+    .eq("owner_user_id", userId)
+  if (businessId) query = query.eq("business_id", businessId)
+  const { data, error } = await query.order("created_at").limit(1).maybeSingle()
+  if (error) throw error
+  return data
+}
+
+app.get(`${prefix}/subscription/me`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.query("businessId")) || undefined
+  if (businessId) {
+    const business = await kv.get(`business:${businessId}`)
+    if (business?._ownerId !== user.id)
+      return c.json({ error: "Business was not found." }, 404)
+  }
+  const subscription = await ownerSubscription(user.id, businessId)
+  if (!subscription)
+    return c.json({
+      subscription: {
+        required: false,
+        effectiveAccess: true,
+        exempt: true,
+        signupMethod: "grandfathered",
+        status: "exempt",
+        entitlements: allSubscriptionCapabilities,
+      },
+    })
+  const access = businessId
+    ? await effectiveSubscriptionAccess(businessId)
+    : {
+        active: !subscription.payment_required,
+        exempt: !subscription.payment_required,
+        reason: "",
+        subscription,
+        entitlements: subscription.payment_required
+          ? safeEntitlements(subscription.subscription_tiers?.entitlements)
+          : allSubscriptionCapabilities,
+      }
+  return c.json({
+    subscription: {
+      ...subscriptionResponse(access),
+      tierId: subscription.tier_id,
+      tierPriceId: subscription.tier_price_id,
+      amountPaise: Number(
+        subscription.subscription_tier_prices?.amount_paise ?? 0,
+      ),
+      description: subscription.subscription_tiers?.description ?? "",
+    },
+  })
+})
+
+app.post(`${prefix}/subscription/checkout`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  try {
+    const body = await c.req.json()
+    const businessId = Number(body.businessId)
+    const business = await kv.get(`business:${businessId}`)
+    if (business?._ownerId !== user.id)
+      return c.json({ error: "Business was not found." }, 404)
+    const current = await ownerSubscription(user.id, businessId)
+    if (!current?.payment_required)
+      return c.json(
+        { error: "This business does not require a subscription." },
+        409,
+      )
+    const price = await loadTierPrice(String(body.tierPriceId ?? ""))
+    const razorpaySubscription = await razorpayRequest("/subscriptions", {
+      method: "POST",
+      body: {
+        plan_id: price.razorpay_plan_id,
+        total_count: price.interval === "monthly" ? 60 : 10,
+        customer_notify: 1,
+        notes: {
+          perklyn_business_id: String(businessId),
+          perklyn_tier_price_id: price.id,
+        },
+      },
+    })
+    const { error } = await adminClient()
+      .from("business_subscriptions")
+      .update({
+        tier_id: price.tier_id,
+        tier_price_id: price.id,
+        interval: price.interval,
+        razorpay_subscription_id: razorpaySubscription.id,
+        status: "pending",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", current.id)
+    if (error) throw error
+    const profile = await kv.get(`profile:${user.id}`)
+    const { keyId } = razorpayCredentials()
+    return c.json({
+      keyId,
+      subscriptionId: razorpaySubscription.id,
+      businessName: business.name,
+      ownerName: profile?.name ?? "",
+      email: profile?.email ?? user.email ?? "",
+      phone: profile?.phone ?? "",
+      tier: {
+        name: price.subscription_tiers.name,
+        interval: price.interval,
+        amountPaise: Number(price.amount_paise),
+      },
+    })
+  } catch (error: any) {
+    return c.json(
+      { error: error?.message ?? "Unable to start subscription checkout." },
+      400,
+    )
+  }
+})
+
+app.post(`${prefix}/subscription/checkout/confirm`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  try {
+    const body = await c.req.json()
+    const businessId = Number(body.businessId)
+    const business = await kv.get(`business:${businessId}`)
+    if (business?._ownerId !== user.id)
+      return c.json({ error: "Business was not found." }, 404)
+    const current = await ownerSubscription(user.id, businessId)
+    const subscriptionId = cleanText(body.razorpaySubscriptionId, 120)
+    const paymentId = cleanText(body.razorpayPaymentId, 120)
+    const signature = cleanText(body.razorpaySignature, 256)
+    if (!current || current.razorpay_subscription_id !== subscriptionId)
+      return c.json({ error: "Subscription checkout was not found." }, 404)
+    const { keySecret } = razorpayCredentials()
+    const expected = await hmacSha256(
+      `${paymentId}|${subscriptionId}`,
+      keySecret,
+    )
+    if (!(await secureTextEqual(signature, expected)))
+      return c.json({ error: "Payment signature verification failed." }, 403)
+    const entity = await razorpayRequest(
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    )
+    if (!["authenticated", "active"].includes(entity.status))
+      return c.json({ error: "Subscription payment is not confirmed." }, 409)
+    const { error } = await adminClient()
+      .from("business_subscriptions")
+      .update({
+        status: razorpaySubscriptionStatus(entity.status),
+        current_period_start: unixDate(entity.current_start),
+        current_period_end: unixDate(entity.current_end),
+        grace_ends_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", current.id)
+    if (error) throw error
+    return c.json({
+      subscription: subscriptionResponse(
+        await effectiveSubscriptionAccess(businessId),
+      ),
+    })
+  } catch (error: any) {
+    return c.json({ error: error?.message ?? "Unable to confirm payment." }, 400)
+  }
+})
+
+app.put(`${prefix}/subscription/change`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  try {
+    const body = await c.req.json()
+    const businessId = Number(body.businessId)
+    const business = await kv.get(`business:${businessId}`)
+    if (business?._ownerId !== user.id)
+      return c.json({ error: "Business was not found." }, 404)
+    const current = await ownerSubscription(user.id, businessId)
+    if (!current?.razorpay_subscription_id)
+      throw new Error("There is no active subscription to change.")
+    const price = await loadTierPrice(String(body.tierPriceId ?? ""))
+    await razorpayRequest(
+      `/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}`,
+      {
+        method: "PATCH",
+        body: {
+          plan_id: price.razorpay_plan_id,
+          schedule_change_at: "cycle_end",
+          customer_notify: 1,
+        },
+      },
+    )
+    const { error } = await adminClient()
+      .from("business_subscriptions")
+      .update({
+        pending_tier_price_id: price.id,
+        change_scheduled_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", current.id)
+    if (error) throw error
+    return c.json({ scheduled: true })
+  } catch (error: any) {
+    return c.json(
+      { error: error?.message ?? "Unable to schedule plan change." },
+      400,
+    )
+  }
+})
+
+app.post(`${prefix}/subscription/cancel`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  try {
+    const { businessId, reason = "" } = await c.req.json()
+    const business = await kv.get(`business:${Number(businessId)}`)
+    if (business?._ownerId !== user.id)
+      return c.json({ error: "Business was not found." }, 404)
+    const current = await ownerSubscription(user.id, Number(businessId))
+    if (!current?.razorpay_subscription_id)
+      throw new Error("There is no active subscription to cancel.")
+    await razorpayRequest(
+      `/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}/cancel`,
+      { method: "POST", body: { cancel_at_cycle_end: 1 } },
+    )
+    const { error } = await adminClient()
+      .from("business_subscriptions")
+      .update({
+        status: "cancel_at_period_end",
+        cancel_at_period_end: true,
+        cancellation_reason: cleanText(reason, 240),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", current.id)
+    if (error) throw error
+    return c.json({ cancelledAtPeriodEnd: true })
+  } catch (error: any) {
+    return c.json(
+      { error: error?.message ?? "Unable to cancel subscription." },
+      400,
+    )
+  }
+})
+
 app.post(`${prefix}/signup`, async (c) => {
   try {
     const body = await c.req.json()
@@ -1238,6 +2403,21 @@ app.post(`${prefix}/signup`, async (c) => {
         },
       ],
     )
+    if (cleanRole === "business") {
+      const { error: subscriptionError } = await adminClient()
+        .from("business_subscriptions")
+        .insert({
+          owner_user_id: data.user.id,
+          signup_method: "code",
+          payment_required: false,
+          status: "exempt",
+        })
+      if (subscriptionError)
+        console.error(
+          "Unable to record code-created business exemption.",
+          subscriptionError.message,
+        )
+    }
     background(
       sendWelcomeEmail({
         userId: data.user.id,
@@ -1493,7 +2673,7 @@ app.get(`${prefix}/business/:id/notification-audience`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.param("id"))
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "broadcast")))
     return c.json({ error: "You do not own this business." }, 403)
   const audience = await getBusinessAudience(businessId)
   return c.json({ eligibleRecipients: audience.length })
@@ -1503,7 +2683,7 @@ app.get(`${prefix}/business/:id/campaigns`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.param("id"))
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "broadcast")))
     return c.json({ error: "You do not own this business." }, 403)
   const campaigns = await kv.getByPrefix(`notification-campaign:${businessId}:`)
   return c.json({
@@ -1519,7 +2699,7 @@ app.post(`${prefix}/business/:id/broadcast`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.param("id"))
-  const business = await ownedBusiness(businessId, user.id)
+  const business = await ownedBusiness(businessId, user.id, "broadcast")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (!(await checkRateLimit("broadcast-submit", user.id, 10, 60 * 60 * 1000)))
     return c.json(
@@ -1643,14 +2823,23 @@ app.get(`${prefix}/me`, async (c) => {
     state.businesses.length > 0
   ) {
     const access = await partitionBusinessAccess(state.businesses)
-    if (access.active.length === 0)
+    if (access.active.length === 0 && access.restricted.length === 0)
       return c.json(
         {
           error: `Business ID ${access.paused.map((business: any) => business.id).join(", ")} is paused. Please contact Perklyn support.`,
         },
         403,
       )
-    visibleState = { ...state, businesses: access.active }
+    visibleState = {
+      ...state,
+      businesses: [
+        ...access.active,
+        ...access.restricted.map((business: any) => ({
+          ...business,
+          subscriptionRestricted: true,
+        })),
+      ],
+    }
   }
   return c.json({ profile: resolvedProfile, state: visibleState })
 })
@@ -1699,6 +2888,14 @@ app.put(`${prefix}/state`, async (c) => {
         },
         403,
       )
+    if (access.restricted.length > 0)
+      return c.json(
+        {
+          error:
+            "Subscription payment is required before business changes can be saved.",
+        },
+        402,
+      )
   }
   await kv.set(`state:${user.id}`, state)
   if (profile?.role === "business" && Array.isArray(state.businesses)) {
@@ -1707,6 +2904,16 @@ app.put(`${prefix}/state`, async (c) => {
         kv.set(`business:${business.id}`, { ...business, _ownerId: user.id }),
       ),
     )
+    const firstBusinessId = Number(state.businesses[0]?.id)
+    if (Number.isSafeInteger(firstBusinessId) && firstBusinessId > 0)
+      await adminClient()
+        .from("business_subscriptions")
+        .update({
+          business_id: firstBusinessId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("owner_user_id", user.id)
+        .is("business_id", null)
   }
   return c.json({ saved: true })
 })
@@ -1720,7 +2927,11 @@ app.post(`${prefix}/pending-membership`, async (c) => {
   const { customer, business } = await c.req.json()
   if (!customer?.phone || !business?.id)
     return c.json({ error: "Customer phone and business are required." }, 400)
-  const storedBusiness = await ownedBusiness(Number(business.id), user.id)
+  const storedBusiness = await ownedBusiness(
+    Number(business.id),
+    user.id,
+    "loyalty",
+  )
   if (!storedBusiness)
     return c.json({ error: "You do not own this business." }, 403)
   const membershipKey = `pending:${normalizePhone(customer.phone)}:${business.id}`
@@ -1775,7 +2986,11 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   if (normalizedPhone.length < 7 || normalizedPhone.length > 15)
     return c.json({ error: "Enter a valid customer phone number." }, 400)
   const numericBusinessId = Number(businessId)
-  const business = await ownedBusiness(numericBusinessId, user.id)
+  const business = await ownedBusiness(
+    numericBusinessId,
+    user.id,
+    "loyalty",
+  )
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   const membershipKey = `pending:${normalizedPhone}:${numericBusinessId}`
   const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
@@ -3073,7 +4288,7 @@ app.get(`${prefix}/billing/accounts`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, user.id, "accounts")))
     return c.json({ error: billingAccessMessage }, 403)
 
   const [profileResult, catalogResult] = await Promise.all([
@@ -3242,7 +4457,7 @@ app.post(`${prefix}/billing/accounts/setup`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, user.id, "accounts")))
     return c.json({ error: billingAccessMessage }, 403)
   const startedAt = String(body.startedAt ?? "").slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startedAt))
@@ -3327,7 +4542,7 @@ const saveAccountingEntry = async (c: any, replaceEntryId?: string) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, user.id, "accounts")))
     return c.json({ error: billingAccessMessage }, 403)
   try {
     const entry = accountingEntryFromBody(body)
@@ -3380,7 +4595,7 @@ app.post(`${prefix}/billing/accounts/entries/:id/void`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, user.id, "accounts")))
     return c.json({ error: billingAccessMessage }, 403)
   const { data, error } = await adminClient()
     .from("accounting_journal_entries")
@@ -4142,7 +5357,7 @@ app.get(`${prefix}/nfc/card`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   const mapping = await kv.get(`nfc-card-business:${businessId}`)
   const card = mapping?.cardId
@@ -4182,7 +5397,7 @@ app.post(`${prefix}/nfc/card/provision`, async (c) => {
   const { businessId: rawBusinessId, replaceExisting = false } =
     await c.req.json()
   const businessId = Number(rawBusinessId)
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(
@@ -4251,7 +5466,7 @@ app.delete(`${prefix}/nfc/card/provision`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const { businessId, provisionId } = await c.req.json()
-  if (!(await ownedBusiness(Number(businessId), user.id)))
+  if (!(await ownedBusiness(Number(businessId), user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   const provision = await kv.get(`nfc-provision:${provisionId}`)
   if (
@@ -4267,7 +5482,7 @@ app.post(`${prefix}/nfc/card/activate`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const { businessId: rawBusinessId, provisionId } = await c.req.json()
   const businessId = Number(rawBusinessId)
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(
@@ -4380,7 +5595,7 @@ app.post(`${prefix}/nfc/issues`, async (c) => {
   const businessId = Number(body.businessId)
   const amount = Number(body.amount)
   const reason = String(body.reason ?? "").trim()
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   if (!Number.isInteger(amount) || amount < 1 || amount > 10_000)
     return c.json({ error: "Enter between 1 and 10,000 points." }, 400)
@@ -4436,7 +5651,7 @@ app.get(`${prefix}/nfc/issues/current`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   const mapping = await kv.get(`nfc-card-business:${businessId}`)
   const card = mapping?.cardId
@@ -4472,7 +5687,7 @@ app.post(`${prefix}/nfc/issues/:id/cancel`, async (c) => {
   const issue = await kv.get(`nfc-issue:${c.req.param("id")}`)
   if (
     !issue ||
-    !(await ownedBusiness(Number(issue.businessId), user.id)) ||
+    !(await ownedBusiness(Number(issue.businessId), user.id, "nfc")) ||
     issue.ownerId !== user.id
   )
     return c.json({ error: "NFC issue not found." }, 404)
@@ -4638,7 +5853,7 @@ app.get(`${prefix}/rfid/cards`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "rfid")))
     return c.json({ error: "You do not own this business." }, 403)
   const cards = await kv.getByPrefix(`rfid-card:${businessId}:`)
   return c.json({
@@ -4661,7 +5876,7 @@ app.get(`${prefix}/rfid/customers`, async (c) => {
   const query = String(c.req.query("query") ?? "")
     .trim()
     .toLowerCase()
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "rfid")))
     return c.json({ error: "You do not own this business." }, 403)
   if (!query) return c.json({ customers: [] })
   const state = (await kv.get(`state:${user.id}`)) ?? {}
@@ -4693,7 +5908,7 @@ app.post(`${prefix}/rfid/cards/activate`, async (c) => {
     .toUpperCase()
   const customerId = String(body.customerId ?? "")
   const replaceCardId = String(body.replaceCardId ?? "")
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "rfid")))
     return c.json({ error: "You do not own this business." }, 403)
   if (!validRfidIdentifier(identifier))
     return c.json(
@@ -4842,7 +6057,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
   const identifier = String(rawIdentifier ?? "")
     .trim()
     .toUpperCase()
-  const business = await ownedBusiness(businessId, user.id)
+  const business = await ownedBusiness(businessId, user.id, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (!validRfidIdentifier(identifier))
     return c.json(
@@ -4925,7 +6140,7 @@ app.post(`${prefix}/rfid/cards/:id/block`, async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401)
   const { businessId: rawBusinessId } = await c.req.json()
   const businessId = Number(rawBusinessId)
-  if (!(await ownedBusiness(businessId, user.id)))
+  if (!(await ownedBusiness(businessId, user.id, "rfid")))
     return c.json({ error: "You do not own this business." }, 403)
   const cards = await kv.getByPrefix(`rfid-card:${businessId}:`)
   const card = cards.find(
@@ -4950,7 +6165,7 @@ app.post(`${prefix}/rfid/transactions/add`, async (c) => {
   const businessId = Number(body.businessId)
   const points = Number(body.points)
   const operationId = String(body.operationId ?? "")
-  const business = await ownedBusiness(businessId, user.id)
+  const business = await ownedBusiness(businessId, user.id, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(
@@ -5029,7 +6244,7 @@ app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   const operationId = String(body.operationId ?? "")
-  const business = await ownedBusiness(businessId, user.id)
+  const business = await ownedBusiness(businessId, user.id, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(

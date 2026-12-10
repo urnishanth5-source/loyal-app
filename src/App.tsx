@@ -34,6 +34,89 @@ import {
 
 type Portal = "signin" | "business" | "customer"
 type Role = "customer" | "business"
+type SubscriptionTier = {
+  id: string
+  name: string
+  description: string
+  entitlements: string[]
+  prices: {
+    id: string
+    interval: "monthly" | "annual"
+    amountPaise: number
+  }[]
+}
+const formatSubscriptionPrice = (paise: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(paise / 100)
+type RazorpayCheckoutDetails = {
+  keyId: string
+  subscriptionId: string
+  businessName: string
+  ownerName: string
+  phone: string
+  email: string
+  tier: { name: string; interval: string; amountPaise: number }
+}
+const openRazorpayCheckout = async (checkout: RazorpayCheckoutDetails) => {
+  if (!(window as any).Razorpay) {
+    await new Promise<void>((resolve, reject) => {
+      const existing = document.querySelector(
+        'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+      ) as HTMLScriptElement | null
+      if (existing) {
+        existing.addEventListener("load", () => resolve(), { once: true })
+        existing.addEventListener(
+          "error",
+          () => reject(new Error("Unable to load Razorpay Checkout.")),
+          { once: true },
+        )
+        return
+      }
+      const script = document.createElement("script")
+      script.src = "https://checkout.razorpay.com/v1/checkout.js"
+      script.async = true
+      script.onload = () => resolve()
+      script.onerror = () =>
+        reject(new Error("Unable to load Razorpay Checkout."))
+      document.head.appendChild(script)
+    })
+  }
+  return new Promise<{
+    razorpay_payment_id: string
+    razorpay_subscription_id: string
+    razorpay_signature: string
+  }>((resolve, reject) => {
+    const razorpay = new (window as any).Razorpay({
+      key: checkout.keyId,
+      subscription_id: checkout.subscriptionId,
+      name: "Perklyn",
+      description: `${checkout.tier.name} · ${checkout.tier.interval}`,
+      prefill: {
+        name: checkout.ownerName,
+        email: checkout.email,
+        contact: checkout.phone,
+      },
+      notes: { business_name: checkout.businessName },
+      theme: { color: "#7b23c7" },
+      handler: resolve,
+      modal: {
+        ondismiss: () =>
+          reject(new Error("Subscription checkout was cancelled.")),
+      },
+    })
+    razorpay.on("payment.failed", (response: any) =>
+      reject(
+        new Error(
+          response?.error?.description ?? "Subscription payment failed.",
+        ),
+      ),
+    )
+    razorpay.open()
+  })
+}
 
 type Profile = {
   name: string
@@ -51,6 +134,24 @@ type Customer = {
   nfcPoints?: number
 }
 
+type BusinessSubscription = {
+  required: boolean
+  effectiveAccess: boolean
+  exempt: boolean
+  reason?: string
+  signupMethod: string
+  status: string
+  tierName?: string
+  entitlements?: string[]
+  interval?: "monthly" | "annual" | null
+  currentPeriodEnd?: string | null
+  graceEndsAt?: string | null
+  cancelAtPeriodEnd?: boolean
+  amountPaise?: number
+  tierPriceId?: string
+  accessOverride?: string
+}
+
 type Business = {
   id: number
   name: string
@@ -65,6 +166,8 @@ type Business = {
   transactions?: Activity[]
   rfidCardNumber?: string
   billingEnabled?: boolean
+  subscription?: BusinessSubscription
+  subscriptionRestricted?: boolean
 }
 
 type Reward = {
@@ -957,6 +1060,15 @@ function SignIn({
   const [showRecovery, setShowRecovery] = useState(false)
   const [authorizationCode, setAuthorizationCode] = useState("")
   const [authorizationError, setAuthorizationError] = useState("")
+  const [signupMethod, setSignupMethod] = useState<"subscription" | "code">(
+    "subscription",
+  )
+  const [subscriptionTiers, setSubscriptionTiers] = useState<
+    SubscriptionTier[]
+  >([])
+  const [selectedTierPriceId, setSelectedTierPriceId] = useState("")
+  const [tiersLoading, setTiersLoading] = useState(false)
+  const [paidSignupResumeToken, setPaidSignupResumeToken] = useState("")
   const [accountName, setAccountName] = useState("")
   const [businessName, setBusinessName] = useState("")
   const [phone, setPhone] = useState("+91")
@@ -968,6 +1080,59 @@ function SignIn({
   const [authMessage, setAuthMessage] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [mascotBlink, setMascotBlink] = useState(0)
+  useEffect(() => {
+    if (role !== "business" || !showSignup) return
+    setTiersLoading(true)
+    apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers")
+      .then(({ tiers }) => {
+        setSubscriptionTiers(tiers)
+        const firstPrice = tiers.flatMap((tier) => tier.prices)[0]
+        setSelectedTierPriceId(firstPrice?.id ?? "")
+        setSignupMethod(firstPrice ? "subscription" : "code")
+      })
+      .catch((error) =>
+        setAuthMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to load subscription plans.",
+        ),
+      )
+      .finally(() => setTiersLoading(false))
+  }, [role, showSignup])
+  useEffect(() => {
+    if (role !== "business" || !showSignup) return
+    const token = sessionStorage.getItem("perklyn-paid-signup-token")
+    if (!token) return
+    apiRequest<{
+      pending: {
+        businessName: string
+        ownerName: string
+        email: string
+        phone: string
+        paymentStatus: string
+        consumed: boolean
+      }
+    }>(`/business-signup/pending/${encodeURIComponent(token)}`)
+      .then(({ pending }) => {
+        if (pending.consumed) {
+          sessionStorage.removeItem("perklyn-paid-signup-token")
+          return
+        }
+        if (pending.paymentStatus === "paid") {
+          setAccountName(pending.ownerName)
+          setBusinessName(pending.businessName)
+          setEmail(pending.email)
+          setPhone(`+${pending.phone}`)
+          setSignupMethod("subscription")
+          setPaidSignupResumeToken(token)
+          setAuthMessage(
+            "Payment received. Re-enter your password to finish creating the account.",
+          )
+        }
+      })
+      .catch(() => undefined)
+  }, [role, showSignup])
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!role) return
@@ -975,6 +1140,81 @@ function SignIn({
     setAuthMessage("")
     setSubmitting(true)
     try {
+      if (
+        showSignup &&
+        role === "business" &&
+        signupMethod === "subscription"
+      ) {
+        if (paidSignupResumeToken) {
+          await apiRequest("/business-signup/complete", {
+            method: "POST",
+            body: JSON.stringify({
+              token: paidSignupResumeToken,
+              password,
+            }),
+          })
+          sessionStorage.removeItem("perklyn-paid-signup-token")
+          setPaidSignupResumeToken("")
+          const result = await onEnter(role, false, {
+            name: accountName.trim(),
+            businessName: businessName.trim(),
+            phone,
+            email: email.trim(),
+            password,
+            authorizationCode: "",
+          })
+          if (!result.ok)
+            setAuthMessage(
+              result.message ?? "Unable to sign in after payment.",
+            )
+          return
+        }
+        if (!selectedTierPriceId)
+          throw new Error("Choose a subscription plan.")
+        const checkout = await apiRequest<{
+          token: string
+          keyId: string
+          subscriptionId: string
+          businessName: string
+          ownerName: string
+          phone: string
+          email: string
+          tier: { name: string; interval: string; amountPaise: number }
+        }>("/business-signup/preflight", {
+          method: "POST",
+          body: JSON.stringify({
+            name: accountName.trim(),
+            businessName: businessName.trim(),
+            phone,
+            email: email.trim(),
+            tierPriceId: selectedTierPriceId,
+          }),
+        })
+        sessionStorage.setItem("perklyn-paid-signup-token", checkout.token)
+        const payment = await openRazorpayCheckout(checkout)
+        await apiRequest("/business-signup/complete", {
+          method: "POST",
+          body: JSON.stringify({
+            token: checkout.token,
+            password,
+            razorpayPaymentId: payment.razorpay_payment_id,
+            razorpaySubscriptionId: payment.razorpay_subscription_id,
+            razorpaySignature: payment.razorpay_signature,
+          }),
+        })
+        sessionStorage.removeItem("perklyn-paid-signup-token")
+        const result = await onEnter(role, false, {
+          name: accountName.trim(),
+          businessName: businessName.trim(),
+          phone,
+          email: email.trim(),
+          password,
+          authorizationCode: "",
+        })
+        if (!result.ok)
+          setAuthMessage(result.message ?? "Unable to sign in after payment.")
+        return
+      }
       const result = await onEnter(role, showSignup, {
         name: accountName.trim(),
         businessName: businessName.trim(),
@@ -989,9 +1229,11 @@ function SignIn({
         if (message.toLowerCase().includes("authorization code"))
           setAuthorizationError(message)
       }
-    } catch {
+    } catch (error) {
       setAuthMessage(
-        "Perklyn could not reach the server. Check your connection and try again.",
+        error instanceof Error
+          ? error.message
+          : "Perklyn could not reach the server. Check your connection and try again.",
       )
     } finally {
       setSubmitting(false)
@@ -1020,6 +1262,10 @@ function SignIn({
     setShowRecovery(false)
     setAuthorizationError("")
     setAuthMessage("")
+    setSubscriptionTiers([])
+    setSelectedTierPriceId("")
+    setSignupMethod("subscription")
+    setPaidSignupResumeToken("")
   }
 
   if (!role) {
@@ -1448,10 +1694,87 @@ function SignIn({
                   </div>
                 </label>
                 {showSignup && role === "business" && (
-                  <label className="field-label">
+                  <div className="subscription-signup">
+                    {subscriptionTiers.length > 0 && (
+                      <div className="subscription-signup-methods">
+                        <button
+                          type="button"
+                          className={
+                            signupMethod === "subscription" ? "active" : ""
+                          }
+                          onClick={() => setSignupMethod("subscription")}
+                        >
+                          Subscribe online
+                        </button>
+                        <button
+                          type="button"
+                          className={signupMethod === "code" ? "active" : ""}
+                          onClick={() => setSignupMethod("code")}
+                        >
+                          I have an access code
+                        </button>
+                      </div>
+                    )}
+                    {tiersLoading && (
+                      <div className="subscription-signup-note">
+                        Loading subscription plans…
+                      </div>
+                    )}
+                    {!tiersLoading && subscriptionTiers.length === 0 && (
+                      <div className="subscription-signup-note">
+                        Online subscriptions are coming soon. Businesses with a
+                        private access code can continue below.
+                      </div>
+                    )}
+                    {signupMethod === "subscription" &&
+                      subscriptionTiers.length > 0 && (
+                        <div className="subscription-tier-options">
+                          {subscriptionTiers.flatMap((tier) =>
+                            tier.prices.map((price) => (
+                              <button
+                                type="button"
+                                key={price.id}
+                                className={
+                                  selectedTierPriceId === price.id
+                                    ? "active"
+                                    : ""
+                                }
+                                onClick={() =>
+                                  setSelectedTierPriceId(price.id)
+                                }
+                              >
+                                <span>
+                                  <b>{tier.name}</b>
+                                  <small>
+                                    {tier.description ||
+                                      tier.entitlements.join(" · ")}
+                                  </small>
+                                </span>
+                                <strong>
+                                  {formatSubscriptionPrice(price.amountPaise)}
+                                  <small>
+                                    /{price.interval === "monthly" ? "mo" : "yr"}
+                                  </small>
+                                </strong>
+                              </button>
+                            )),
+                          )}
+                          <small className="subscription-tax-note">
+                            Final price, inclusive of applicable taxes. Renews
+                            automatically until cancelled.
+                          </small>
+                        </div>
+                      )}
+                  </div>
+                )}
+                {showSignup && role === "business" && (
+                  <label
+                    className="field-label"
+                    hidden={signupMethod === "subscription"}
+                  >
                     Business authorization code
                     <input
-                      required
+                      required={signupMethod === "code"}
                       className={`field ${
                         authorizationError ? "field-error" : ""
                       }`}
@@ -1506,7 +1829,10 @@ function SignIn({
                   {submitting
                     ? "Please wait…"
                     : showSignup
-                      ? `Create ${role} account`
+                      ? role === "business" &&
+                        signupMethod === "subscription"
+                        ? "Subscribe and create business account"
+                        : `Create ${role} account`
                       : `Sign in as ${role}`}{" "}
                   {!submitting && <Icon name="arrow" size={18} />}
                 </Button>
@@ -1693,6 +2019,242 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
             registered phone number.
           </span>
         </div>
+      </section>
+    </div>
+  )
+}
+
+function BusinessSubscriptionDialog({
+  merchant,
+  onClose,
+  onChanged,
+}: {
+  merchant: Business
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const [subscription, setSubscription] =
+    useState<BusinessSubscription | null>(merchant.subscription ?? null)
+  const [tiers, setTiers] = useState<SubscriptionTier[]>([])
+  const [selectedPriceId, setSelectedPriceId] = useState("")
+  const [message, setMessage] = useState("")
+  const [busy, setBusy] = useState(true)
+  const load = async () => {
+    setBusy(true)
+    try {
+      const [current, available] = await Promise.all([
+        apiRequest<{ subscription: BusinessSubscription }>(
+          `/subscription/me?businessId=${merchant.id}`,
+        ),
+        apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers"),
+      ])
+      setSubscription(current.subscription)
+      setTiers(available.tiers)
+      setSelectedPriceId(
+        current.subscription.tierPriceId ??
+          available.tiers.flatMap((tier) => tier.prices)[0]?.id ??
+          "",
+      )
+      setMessage("")
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to load subscription details.",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [merchant.id])
+
+  const subscribe = async () => {
+    if (!selectedPriceId) {
+      setMessage("Choose a subscription tier.")
+      return
+    }
+    setBusy(true)
+    setMessage("")
+    try {
+      const checkout = await apiRequest<RazorpayCheckoutDetails>(
+        "/subscription/checkout",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            businessId: merchant.id,
+            tierPriceId: selectedPriceId,
+          }),
+        },
+      )
+      const payment = await openRazorpayCheckout(checkout)
+      await apiRequest("/subscription/checkout/confirm", {
+        method: "POST",
+        body: JSON.stringify({
+          businessId: merchant.id,
+          razorpayPaymentId: payment.razorpay_payment_id,
+          razorpaySubscriptionId: payment.razorpay_subscription_id,
+          razorpaySignature: payment.razorpay_signature,
+        }),
+      })
+      await load()
+      onChanged()
+      setMessage("Subscription activated successfully.")
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to activate subscription.",
+      )
+      setBusy(false)
+    }
+  }
+
+  const scheduleChange = async () => {
+    if (!selectedPriceId) return
+    setBusy(true)
+    try {
+      await apiRequest("/subscription/change", {
+        method: "PUT",
+        body: JSON.stringify({
+          businessId: merchant.id,
+          tierPriceId: selectedPriceId,
+        }),
+      })
+      await load()
+      setMessage("Plan change scheduled for the next renewal.")
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to change plan.",
+      )
+      setBusy(false)
+    }
+  }
+
+  const cancel = async () => {
+    if (
+      !window.confirm(
+        "Cancel this subscription at the end of the current paid period?",
+      )
+    )
+      return
+    setBusy(true)
+    try {
+      await apiRequest("/subscription/cancel", {
+        method: "POST",
+        body: JSON.stringify({
+          businessId: merchant.id,
+          reason: "Cancelled by business owner",
+        }),
+      })
+      await load()
+      onChanged()
+      setMessage("Cancellation scheduled for the end of the paid period.")
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to cancel subscription.",
+      )
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop card-editor-backdrop" onMouseDown={onClose}>
+      <section
+        className="settings-dialog business-subscription-dialog"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between">
+          <div>
+            <div className="page-kicker">Business subscription</div>
+            <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
+              Plan and billing
+            </div>
+            <p className="mt-2 text-sm text-[#84768c]">
+              Manage access, renewal, and your published Perklyn tier.
+            </p>
+          </div>
+          <button className="icon-button" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        {busy && !subscription ? (
+          <div className="subscription-dialog-loading">Loading subscription…</div>
+        ) : (
+          <>
+            <div
+              className={`subscription-status-card ${
+                subscription?.effectiveAccess ? "active" : "restricted"
+              }`}
+            >
+              <span>
+                {subscription?.exempt
+                  ? "Subscription exempt"
+                  : subscription?.tierName || "Payment required"}
+              </span>
+              <strong>
+                {subscription?.effectiveAccess ? "Access active" : "Access restricted"}
+              </strong>
+              <small>
+                {subscription?.cancelAtPeriodEnd
+                  ? `Access ends ${subscription.currentPeriodEnd ? new Date(subscription.currentPeriodEnd).toLocaleDateString("en-IN") : "after the paid period"}`
+                  : subscription?.graceEndsAt
+                    ? `Grace period until ${new Date(subscription.graceEndsAt).toLocaleString("en-IN")}`
+                    : subscription?.currentPeriodEnd
+                      ? `Renews ${new Date(subscription.currentPeriodEnd).toLocaleDateString("en-IN")}`
+                      : subscription?.exempt
+                        ? "No recurring payment is required."
+                        : subscription?.reason || "Choose a plan to continue."}
+              </small>
+            </div>
+            {!subscription?.exempt && tiers.length > 0 && (
+              <label className="field-label subscription-plan-select">
+                Choose plan
+                <select
+                  className="field"
+                  value={selectedPriceId}
+                  onChange={(event) => setSelectedPriceId(event.target.value)}
+                >
+                  {tiers.flatMap((tier) =>
+                    tier.prices.map((price) => (
+                      <option key={price.id} value={price.id}>
+                        {tier.name} · {price.interval} ·{" "}
+                        {formatSubscriptionPrice(price.amountPaise)}
+                      </option>
+                    )),
+                  )}
+                </select>
+              </label>
+            )}
+            {message && <div className="subscription-dialog-message">{message}</div>}
+            <div className="subscription-dialog-actions">
+              {!subscription?.exempt && !subscription?.effectiveAccess && (
+                <Button disabled={busy} onClick={subscribe}>
+                  Subscribe and restore access
+                </Button>
+              )}
+              {!subscription?.exempt &&
+                subscription?.effectiveAccess &&
+                !subscription?.cancelAtPeriodEnd && (
+                  <>
+                    <Button
+                      variant="secondary"
+                      disabled={busy || selectedPriceId === subscription.tierPriceId}
+                      onClick={scheduleChange}
+                    >
+                      Change next renewal
+                    </Button>
+                    <button
+                      className="subscription-cancel"
+                      disabled={busy}
+                      onClick={cancel}
+                    >
+                      Cancel at period end
+                    </button>
+                  </>
+                )}
+            </div>
+          </>
+        )}
       </section>
     </div>
   )
@@ -3851,8 +4413,24 @@ function BusinessDashboard({
     )
   }).length
   const businessQrCode = `LH-BIZ-${merchant.id}`
+  const canUseSubscriptionFeature = (feature: string) =>
+    !merchant.subscription?.required ||
+    (merchant.subscription.effectiveAccess &&
+      (merchant.subscription.entitlements ?? []).includes(feature))
+  const openSubscribedFeature = (feature: string, open: () => void) => {
+    setShowFeatures(false)
+    if (!canUseSubscriptionFeature(feature)) {
+      setShowSettings(true)
+      return
+    }
+    open()
+  }
   const openBilling = () => {
     setShowFeatures(false)
+    if (!canUseSubscriptionFeature("billing")) {
+      setShowSettings(true)
+      return
+    }
     if (merchant.billingEnabled === false) {
       setShowBillingAccessNotice(true)
       return
@@ -3861,6 +4439,10 @@ function BusinessDashboard({
   }
   const openAccounts = () => {
     setShowFeatures(false)
+    if (!canUseSubscriptionFeature("accounts")) {
+      setShowSettings(true)
+      return
+    }
     if (merchant.billingEnabled === false) {
       setShowBillingAccessNotice(true)
       return
@@ -4221,6 +4803,34 @@ function BusinessDashboard({
         floating
       />
       <main className="dashboard-main">
+        {merchant.subscription?.required &&
+          (!merchant.subscription.effectiveAccess ||
+            merchant.subscription.graceEndsAt ||
+            merchant.subscription.cancelAtPeriodEnd) && (
+            <button
+              className={`business-subscription-banner ${
+                merchant.subscription.effectiveAccess ? "warning" : "restricted"
+              }`}
+              onClick={() => setShowSettings(true)}
+            >
+              <span>
+                <b>
+                  {merchant.subscription.effectiveAccess
+                    ? "Subscription action needed"
+                    : "Business access requires payment"}
+                </b>
+                <small>
+                  {merchant.subscription.graceEndsAt
+                    ? `Complete payment before ${new Date(merchant.subscription.graceEndsAt).toLocaleString("en-IN")}.`
+                    : merchant.subscription.cancelAtPeriodEnd
+                      ? "Your subscription is scheduled to end after the current paid period."
+                      : merchant.subscription.reason ||
+                        "Choose a published plan to restore business tools."}
+                </small>
+              </span>
+              <strong>Manage subscription</strong>
+            </button>
+          )}
         <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
           <div>
             <div className="page-kicker">Business overview</div>
@@ -4268,10 +4878,9 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowRfid(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("rfid", () => setShowRfid(true))
+                    }
                   >
                     <Icon name="nfc" size={18} />
                     RFID Cards
@@ -4279,10 +4888,9 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowNfc(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("nfc", () => setShowNfc(true))
+                    }
                   >
                     <Icon name="nfc" size={18} />
                     Issue points by NFC
@@ -4290,10 +4898,9 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowQr(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () => setShowQr(true))
+                    }
                   >
                     <Icon name="grid" size={18} />
                     View QR code
@@ -4301,10 +4908,11 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowHistory(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () =>
+                        setShowHistory(true),
+                      )
+                    }
                   >
                     <Icon name="grid" size={18} />
                     History
@@ -4312,10 +4920,11 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowRewards(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () =>
+                        setShowRewards(true),
+                      )
+                    }
                   >
                     <Icon name="gift" size={18} />
                     Manage rewards
@@ -4323,10 +4932,9 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      openCardEditor()
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", openCardEditor)
+                    }
                   >
                     <Icon name="card" size={18} />
                     Edit loyalty card
@@ -4334,10 +4942,9 @@ function BusinessDashboard({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      openBroadcast()
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("broadcast", openBroadcast)
+                    }
                   >
                     <Icon name="bell" size={18} />
                     Send notification
@@ -4346,10 +4953,9 @@ function BusinessDashboard({
                     type="button"
                     role="menuitem"
                     className="featured"
-                    onClick={() => {
-                      setShowFeatures(false)
-                      setShowAdd(true)
-                    }}
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () => setShowAdd(true))
+                    }
                   >
                     <Icon name="plus" size={18} />
                     Add customer
@@ -5188,7 +5794,11 @@ function BusinessDashboard({
         </div>
       )}
       {showSettings && (
-        <SettingsDialog onClose={() => setShowSettings(false)} />
+        <BusinessSubscriptionDialog
+          merchant={merchant}
+          onClose={() => setShowSettings(false)}
+          onChanged={syncNfcReporting}
+        />
       )}
       {showNfc && (
         <NfcManager
@@ -5383,58 +5993,67 @@ function BusinessDashboard({
             label: "RFID Cards",
             description: "Activate, scan, and manage physical loyalty cards",
             icon: "nfc",
-            onClick: () => setShowRfid(true),
+            onClick: () =>
+              openSubscribedFeature("rfid", () => setShowRfid(true)),
           },
           {
             label: "Issue points by NFC",
             description: "Create a secure five-minute point issue",
             icon: "nfc",
-            onClick: () => setShowNfc(true),
+            onClick: () =>
+              openSubscribedFeature("nfc", () => setShowNfc(true)),
           },
           {
             label: "View QR code",
             description: "Show your unique customer join code",
             icon: "grid",
-            onClick: () => setShowQr(true),
+            onClick: () =>
+              openSubscribedFeature("loyalty", () => setShowQr(true)),
           },
           {
             label: "Customer history",
             description: "Review issued and claimed points",
             icon: "grid",
-            onClick: () => setShowHistory(true),
+            onClick: () =>
+              openSubscribedFeature("loyalty", () => setShowHistory(true)),
           },
           {
             label: "Manage rewards",
             description: "Add or edit customer rewards",
             icon: "gift",
-            onClick: () => setShowRewards(true),
+            onClick: () =>
+              openSubscribedFeature("loyalty", () => setShowRewards(true)),
           },
           {
             label: "Send notification",
             description: "Message opted-in loyalty members",
             icon: "bell",
-            onClick: openBroadcast,
+            onClick: () =>
+              openSubscribedFeature("broadcast", openBroadcast),
           },
           {
             label: "Edit loyalty card",
             description: "Change your card name, color, and logo",
             icon: "card",
-            onClick: openCardEditor,
+            onClick: () =>
+              openSubscribedFeature("loyalty", openCardEditor),
           },
           {
             label: "Add customer",
             description: "Connect a customer to your business",
             icon: "plus",
-            onClick: () => setShowAdd(true),
+            onClick: () =>
+              openSubscribedFeature("loyalty", () => setShowAdd(true)),
           },
           {
             label: "Verify claim code",
             description: "Confirm a customer reward in store",
             icon: "check",
-            onClick: () => {
-              setVerifyResult(null)
-              setShowVerify(true)
-            },
+            onClick: () =>
+              openSubscribedFeature("loyalty", () => {
+                setVerifyResult(null)
+                setShowVerify(true)
+              }),
           },
           {
             label: "Settings & support",
@@ -6495,6 +7114,8 @@ function PerklynApp() {
               ? {
                   ...business,
                   billingEnabled: refreshed.billingEnabled !== false,
+                  subscription: refreshed.subscription,
+                  subscriptionRestricted: refreshed.subscriptionRestricted,
                 }
               : business
           }),

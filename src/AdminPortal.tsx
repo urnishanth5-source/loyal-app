@@ -11,6 +11,35 @@ type AdminBusiness = {
   paused: boolean
   billingEnabled: boolean
   pausedAt?: string | null
+  subscription: {
+    required: boolean
+    effectiveAccess: boolean
+    exempt: boolean
+    signupMethod: string
+    status: string
+    tierName?: string
+    interval?: string | null
+    currentPeriodEnd?: string | null
+    graceEndsAt?: string | null
+    accessOverride?: string
+  }
+}
+
+type AdminTier = {
+  id: string
+  name: string
+  slug: string
+  description: string
+  entitlements: string[]
+  published: boolean
+  archivedAt?: string | null
+  draftMonthlyPaise?: number | null
+  draftAnnualPaise?: number | null
+  prices: {
+    id: string
+    interval: "monthly" | "annual"
+    amountPaise: number
+  }[]
 }
 
 type AdminCustomer = {
@@ -52,7 +81,10 @@ export default function AdminPortal() {
   const [password, setPassword] = useState("")
   const [businesses, setBusinesses] = useState<AdminBusiness[]>([])
   const [customers, setCustomers] = useState<AdminCustomer[]>([])
-  const [view, setView] = useState<"businesses" | "customers">("businesses")
+  const [tiers, setTiers] = useState<AdminTier[]>([])
+  const [view, setView] = useState<"businesses" | "customers" | "tiers">(
+    "businesses",
+  )
   const [query, setQuery] = useState("")
   const [message, setMessage] = useState("")
   const [loading, setLoading] = useState(
@@ -72,16 +104,26 @@ export default function AdminPortal() {
   const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(
     null,
   )
+  const [tierDraft, setTierDraft] = useState({
+    id: "",
+    name: "",
+    description: "",
+    entitlements: ["loyalty"] as string[],
+    monthly: "",
+    annual: "",
+  })
 
   const loadAdminData = async () => {
     setLoading(true)
     try {
-      const [businessResult, customerResult] = await Promise.all([
+      const [businessResult, customerResult, tierResult] = await Promise.all([
         adminRequest<{ businesses: AdminBusiness[] }>("/admin/businesses"),
         adminRequest<{ customers: AdminCustomer[] }>("/admin/customers"),
+        adminRequest<{ tiers: AdminTier[] }>("/admin/subscription-tiers"),
       ])
       setBusinesses(businessResult.businesses)
       setCustomers(customerResult.customers)
+      setTiers(tierResult.tiers)
       setAuthenticated(true)
       setMessage("")
     } catch (error) {
@@ -228,6 +270,176 @@ export default function AdminPortal() {
       )
     } finally {
       setUpdatingId(null)
+    }
+  }
+
+  const updateSubscriptionRequirement = async (business: AdminBusiness) => {
+    const required = !business.subscription.required
+    if (
+      !window.confirm(
+        required
+          ? `Require a paid subscription for ${business.name}? A three-day grace period starts immediately.`
+          : `Make ${business.name} exempt from subscription payment?`,
+      )
+    )
+      return
+    setUpdatingId(business.id)
+    try {
+      const result = await adminRequest<{
+        subscription: AdminBusiness["subscription"]
+      }>(`/admin/businesses/${business.id}/subscription-requirement`, {
+        method: "PUT",
+        body: JSON.stringify({ required }),
+      })
+      setBusinesses((items) =>
+        items.map((item) =>
+          item.id === business.id
+            ? { ...item, subscription: result.subscription }
+            : item,
+        ),
+      )
+      setMessage(
+        required
+          ? `${business.name} now has three days to select and pay for a plan.`
+          : `${business.name} is now subscription exempt.`,
+      )
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to change subscription requirement.",
+      )
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const updateSubscriptionOverride = async (
+    business: AdminBusiness,
+    override: string,
+  ) => {
+    setUpdatingId(business.id)
+    try {
+      const result = await adminRequest<{
+        subscription: AdminBusiness["subscription"]
+      }>(`/admin/businesses/${business.id}/subscription-override`, {
+        method: "PUT",
+        body: JSON.stringify({ override }),
+      })
+      setBusinesses((items) =>
+        items.map((item) =>
+          item.id === business.id
+            ? { ...item, subscription: result.subscription }
+            : item,
+        ),
+      )
+      setMessage(`Subscription override updated for ${business.name}.`)
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to update subscription override.",
+      )
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const resetTierDraft = () =>
+    setTierDraft({
+      id: "",
+      name: "",
+      description: "",
+      entitlements: ["loyalty"],
+      monthly: "",
+      annual: "",
+    })
+
+  const saveTier = async (event: FormEvent) => {
+    event.preventDefault()
+    setLoading(true)
+    try {
+      const path = tierDraft.id
+        ? `/admin/subscription-tiers/${tierDraft.id}`
+        : "/admin/subscription-tiers"
+      await adminRequest(path, {
+        method: tierDraft.id ? "PUT" : "POST",
+        body: JSON.stringify({
+          name: tierDraft.name,
+          description: tierDraft.description,
+          entitlements: tierDraft.entitlements,
+          monthlyPaise: tierDraft.monthly
+            ? Math.round(Number(tierDraft.monthly) * 100)
+            : null,
+          annualPaise: tierDraft.annual
+            ? Math.round(Number(tierDraft.annual) * 100)
+            : null,
+        }),
+      })
+      resetTierDraft()
+      await loadAdminData()
+      setMessage("Subscription tier saved as a draft.")
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to save tier.",
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const publishTier = async (tier: AdminTier) => {
+    if (
+      !window.confirm(
+        `Publish ${tier.name}? Razorpay Plans will be created for configured prices.`,
+      )
+    )
+      return
+    setLoading(true)
+    try {
+      await adminRequest(`/admin/subscription-tiers/${tier.id}/publish`, {
+        method: "POST",
+      })
+      await loadAdminData()
+      setMessage(`${tier.name} is now available during business signup.`)
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to publish tier.",
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const editTier = (tier: AdminTier) =>
+    setTierDraft({
+      id: tier.id,
+      name: tier.name,
+      description: tier.description,
+      entitlements: tier.entitlements,
+      monthly: tier.draftMonthlyPaise
+        ? String(tier.draftMonthlyPaise / 100)
+        : "",
+      annual: tier.draftAnnualPaise
+        ? String(tier.draftAnnualPaise / 100)
+        : "",
+    })
+
+  const archiveTier = async (tier: AdminTier) => {
+    if (!window.confirm(`Archive ${tier.name} for future signups?`)) return
+    setLoading(true)
+    try {
+      await adminRequest(`/admin/subscription-tiers/${tier.id}/archive`, {
+        method: "POST",
+      })
+      await loadAdminData()
+      setMessage(`${tier.name} was archived. Existing subscribers are unchanged.`)
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Unable to archive tier.",
+      )
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -487,23 +699,38 @@ export default function AdminPortal() {
           >
             Customer accounts
           </button>
+          <button
+            className={view === "tiers" ? "active" : ""}
+            onClick={() => {
+              setView("tiers")
+              setQuery("")
+            }}
+          >
+            Pricing tiers
+          </button>
         </nav>
         <div className="admin-title-row">
           <div>
             <div className="admin-kicker">
               {view === "businesses"
                 ? "Business access control"
-                : "Customer activity"}
+                : view === "customers"
+                  ? "Customer activity"
+                  : "Razorpay subscriptions"}
             </div>
             <h1>
               {view === "businesses"
                 ? "Monthly subscriptions"
-                : "Customer accounts"}
+                : view === "customers"
+                  ? "Customer accounts"
+                  : "Pricing tiers"}
             </h1>
             <p>
               {view === "businesses"
-                ? "Pause unpaid business IDs and resume access after payment."
-                : "Review account age and the number of days since each customer last logged in."}
+                ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
+                : view === "customers"
+                  ? "Review account age and the number of days since each customer last logged in."
+                  : "Configure tax-inclusive monthly and annual plans. Publishing creates immutable Razorpay prices."}
             </p>
           </div>
           <div className="admin-summary">
@@ -522,7 +749,7 @@ export default function AdminPortal() {
                   Paused
                 </span>
               </>
-            ) : (
+            ) : view === "customers" ? (
               <>
                 <span>
                   <b>{customers.length}</b>
@@ -537,10 +764,21 @@ export default function AdminPortal() {
                   Away 1+ days
                 </span>
               </>
+            ) : (
+              <>
+                <span>
+                  <b>{tiers.length}</b>
+                  Total tiers
+                </span>
+                <span>
+                  <b>{tiers.filter((tier) => tier.published).length}</b>
+                  Published
+                </span>
+              </>
             )}
           </div>
         </div>
-        <div className="admin-toolbar">
+        {view !== "tiers" && <div className="admin-toolbar">
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -556,9 +794,166 @@ export default function AdminPortal() {
               : filteredCustomers.length}{" "}
             results
           </span>
-        </div>
+        </div>}
         {message && <div className="admin-message">{message}</div>}
-        {view === "businesses" ? (
+        {view === "tiers" ? (
+          <div className="admin-tier-layout">
+            <form className="admin-tier-editor" onSubmit={saveTier}>
+              <div>
+                <span>{tierDraft.id ? "Edit pricing tier" : "New pricing tier"}</span>
+                <b>Plan configuration</b>
+              </div>
+              <label>
+                Tier name
+                <input
+                  required
+                  value={tierDraft.name}
+                  onChange={(event) =>
+                    setTierDraft({ ...tierDraft, name: event.target.value })
+                  }
+                  placeholder="e.g. Growth"
+                />
+              </label>
+              <label>
+                Description
+                <textarea
+                  value={tierDraft.description}
+                  onChange={(event) =>
+                    setTierDraft({
+                      ...tierDraft,
+                      description: event.target.value,
+                    })
+                  }
+                  placeholder="Who this tier is for"
+                />
+              </label>
+              <fieldset>
+                <legend>Included features</legend>
+                {[
+                  ["loyalty", "Loyalty and customers"],
+                  ["billing", "Billing / POS"],
+                  ["accounts", "Accounts"],
+                  ["nfc", "NFC points"],
+                  ["rfid", "RFID cards"],
+                  ["broadcast", "Customer broadcasts"],
+                ].map(([value, label]) => (
+                  <label key={value}>
+                    <input
+                      type="checkbox"
+                      checked={tierDraft.entitlements.includes(value)}
+                      onChange={(event) =>
+                        setTierDraft({
+                          ...tierDraft,
+                          entitlements: event.target.checked
+                            ? [...tierDraft.entitlements, value]
+                            : tierDraft.entitlements.filter(
+                                (item) => item !== value,
+                              ),
+                        })
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+              <div className="admin-tier-prices">
+                <label>
+                  Monthly final price ₹
+                  <input
+                    type="number"
+                    min=".01"
+                    step=".01"
+                    value={tierDraft.monthly}
+                    onChange={(event) =>
+                      setTierDraft({
+                        ...tierDraft,
+                        monthly: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Annual final price ₹
+                  <input
+                    type="number"
+                    min=".01"
+                    step=".01"
+                    value={tierDraft.annual}
+                    onChange={(event) =>
+                      setTierDraft({
+                        ...tierDraft,
+                        annual: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <small>
+                Prices are the final amount charged, inclusive of applicable
+                taxes. Editing a published price creates a new Razorpay Plan;
+                existing subscribers keep their old price.
+              </small>
+              <div className="admin-tier-actions">
+                <button disabled={loading} type="submit">
+                  {tierDraft.id ? "Save new version" : "Save draft"}
+                </button>
+                {tierDraft.id && (
+                  <button type="button" onClick={resetTierDraft}>
+                    Cancel edit
+                  </button>
+                )}
+              </div>
+            </form>
+            <div className="admin-tier-list">
+              {tiers.map((tier) => (
+                <article key={tier.id}>
+                  <div>
+                    <span>{tier.published ? "Published" : "Draft"}</span>
+                    <b>{tier.name}</b>
+                    <small>{tier.description || "No description"}</small>
+                  </div>
+                  <p>{tier.entitlements.join(" · ")}</p>
+                  <div className="admin-tier-price-list">
+                    {tier.prices.length > 0
+                      ? tier.prices.map((price) => (
+                          <span key={price.id}>
+                            ₹{(price.amountPaise / 100).toLocaleString("en-IN")}{" "}
+                            / {price.interval}
+                          </span>
+                        ))
+                      : "No published prices"}
+                  </div>
+                  <div className="admin-tier-actions">
+                    <button type="button" onClick={() => editTier(tier)}>
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => publishTier(tier)}
+                    >
+                      {tier.published ? "Publish new prices" : "Publish"}
+                    </button>
+                    {!tier.archivedAt && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => archiveTier(tier)}
+                      >
+                        Archive
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+              {tiers.length === 0 && (
+                <div className="admin-empty">
+                  Create a draft tier to enable paid business signup.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : view === "businesses" ? (
           <div className="admin-business-list">
             {filteredBusinesses.map((business) => (
               <article
@@ -581,6 +976,52 @@ export default function AdminPortal() {
                 <span className="admin-status">
                   {business.paused ? "Paused" : "Active"}
                 </span>
+                <div className="admin-subscription-status">
+                  <b>
+                    {business.subscription.exempt
+                      ? "Payment exempt"
+                      : business.subscription.tierName || "Plan required"}
+                  </b>
+                  <span>
+                    {business.subscription.status}
+                    {business.subscription.interval
+                      ? ` · ${business.subscription.interval}`
+                      : ""}
+                  </span>
+                  {business.subscription.graceEndsAt && (
+                    <small>
+                      Grace until{" "}
+                      {new Date(
+                        business.subscription.graceEndsAt,
+                      ).toLocaleString("en-IN")}
+                    </small>
+                  )}
+                  <button
+                    type="button"
+                    disabled={updatingId === business.id}
+                    onClick={() => updateSubscriptionRequirement(business)}
+                  >
+                    {business.subscription.required
+                      ? "Make payment exempt"
+                      : "Require subscription"}
+                  </button>
+                  {business.subscription.required && (
+                    <select
+                      value={business.subscription.accessOverride ?? "none"}
+                      disabled={updatingId === business.id}
+                      onChange={(event) =>
+                        updateSubscriptionOverride(
+                          business,
+                          event.target.value,
+                        )
+                      }
+                    >
+                      <option value="none">Automatic access</option>
+                      <option value="force_active">Force active</option>
+                      <option value="force_restricted">Force restricted</option>
+                    </select>
+                  )}
+                </div>
                 <button
                   className={
                     business.billingEnabled ? "billing-on" : "billing-off"
