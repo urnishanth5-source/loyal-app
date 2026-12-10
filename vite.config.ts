@@ -2,6 +2,7 @@ import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 
 import siteConfiguration from './.figma/make/site.json'
 
@@ -24,6 +25,13 @@ react(),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
+      staticReactRoutes([
+        '/admin',
+        '/download',
+        '/dowload',
+        '/organization',
+        '/delete-account-request',
+      ]),
     ],
     resolve: {
       alias: {
@@ -46,6 +54,23 @@ react(),
     },
   }
 })
+
+function staticReactRoutes(routes: string[]): Plugin {
+  return {
+    name: 'perklyn-static-react-routes',
+    apply: 'build',
+    async closeBundle() {
+      const entryHtml = await readFile(path.resolve('dist/index.html'), 'utf8')
+      await Promise.all(
+        routes.map(async (route) => {
+          const directory = path.resolve('dist', route.replace(/^\/+/, ''))
+          await mkdir(directory, { recursive: true })
+          await writeFile(path.join(directory, 'index.html'), entryHtml)
+        }),
+      )
+    },
+  }
+}
 
 type FigmaSiteConfiguration = {
   title?: string
