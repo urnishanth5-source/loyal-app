@@ -9,6 +9,7 @@ import {
 import QRCode from "qrcode"
 import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
+import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -3793,6 +3794,7 @@ function BusinessDashboard({
   const [showNfc, setShowNfc] = useState(false)
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
+  const [showAccounts, setShowAccounts] = useState(false)
   const [showBillingAccessNotice, setShowBillingAccessNotice] = useState(false)
   const [showFeatures, setShowFeatures] = useState(false)
   const featureIsland = useRef<HTMLDivElement>(null)
@@ -3857,6 +3859,14 @@ function BusinessDashboard({
     }
     setShowBilling(true)
   }
+  const openAccounts = () => {
+    setShowFeatures(false)
+    if (merchant.billingEnabled === false) {
+      setShowBillingAccessNotice(true)
+      return
+    }
+    setShowAccounts(true)
+  }
 
   useEffect(() => {
     if (!showQr) return
@@ -3889,10 +3899,15 @@ function BusinessDashboard({
   }, [showFeatures])
 
   useEffect(() => {
-    if (merchant.billingEnabled !== false || !showBilling) return
+    if (
+      merchant.billingEnabled !== false ||
+      (!showBilling && !showAccounts)
+    )
+      return
     setShowBilling(false)
+    setShowAccounts(false)
     setShowBillingAccessNotice(true)
-  }, [merchant.billingEnabled, showBilling])
+  }, [merchant.billingEnabled, showAccounts, showBilling])
 
   useEffect(() => {
     if (!selectedId || !selected) return
@@ -4224,6 +4239,10 @@ function BusinessDashboard({
             >
               <Icon name="card" size={18} />
               Billing / POS
+            </Button>
+            <Button variant="secondary" onClick={openAccounts}>
+              <Icon name="grid" size={18} />
+              Accounts
             </Button>
             <Button
               variant="secondary"
@@ -5192,6 +5211,25 @@ function BusinessDashboard({
           onDataChanged={syncNfcReporting}
         />
       )}
+      {showAccounts && (
+        <div className="billing-workspace accounts-portal">
+          <header className="billing-workspace-header">
+            <button
+              className="billing-back"
+              onClick={() => setShowAccounts(false)}
+            >
+              ← Back to business
+            </button>
+            <div>
+              <strong>Accounts</strong>
+              <span>{merchant.name}</span>
+            </div>
+          </header>
+          <main className="billing-workspace-main">
+            <AccountsWorkspace merchant={merchant} />
+          </main>
+        </div>
+      )}
       {showBillingAccessNotice && (
         <div
           className="modal-backdrop card-editor-backdrop"
@@ -5208,8 +5246,8 @@ function BusinessDashboard({
                   Contact the service department
                 </div>
                 <p className="mt-2 text-sm text-[#84768c]">
-                  Billing / POS is not enabled for this business account. All
-                  other Perklyn features remain available.
+                  Billing / POS and Accounts are not enabled for this business
+                  account. All other Perklyn features remain available.
                 </p>
               </div>
               <button
@@ -5334,6 +5372,12 @@ function BusinessDashboard({
             description: "Create GST bills, accept payments, and award points",
             icon: "card",
             onClick: openBilling,
+          },
+          {
+            label: "Accounts",
+            description: "Track expenses, purchases, GST, cash, and profit",
+            icon: "grid",
+            onClick: openAccounts,
           },
           {
             label: "RFID Cards",

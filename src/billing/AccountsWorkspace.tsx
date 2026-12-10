@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react"
 import { apiRequest } from "../supabase"
 import { formatInr, rupeesToPaise } from "./calculations"
-import type { CatalogItem, GstRateBps } from "./types"
+import type { GstRateBps } from "./types"
 
 type Merchant = {
   id: number
@@ -133,10 +133,8 @@ const downloadCsv = (
 
 export default function AccountsWorkspace({
   merchant,
-  catalog,
 }: {
   merchant: Merchant
-  catalog: CatalogItem[]
 }) {
   const [data, setData] = useState<AccountsData | null>(null)
   const [tab, setTab] = useState<"overview" | "entry" | "journal" | "reports">(
@@ -248,6 +246,13 @@ export default function AccountsWorkspace({
     }
   }, [data, periodEntries])
   const balanceSheet = useMemo(() => {
+    if (!data)
+      return {
+        assets: 0,
+        liabilities: 0,
+        equity: 0,
+        difference: 0,
+      }
     const balance = (code: string) => accountBalance(code, activeEntries)
     const credit = (code: string) => -balance(code)
     const paymentAssets = paymentOptions.reduce(
@@ -432,8 +437,15 @@ export default function AccountsWorkspace({
   if (!data)
     return (
       <section className="billing-panel accounts-loading">
-        <b>Loading accounts…</b>
-        {message && <span>{message}</span>}
+        <b>{message ? "Accounts could not load" : "Loading accounts…"}</b>
+        {message && (
+          <>
+            <span>{message}</span>
+            <button className="btn" type="button" onClick={() => load()}>
+              Try again
+            </button>
+          </>
+        )}
       </section>
     )
 

@@ -16,7 +16,6 @@ import {
   rupeesToPaise,
 } from "./billing/calculations"
 import { downloadInvoicePdf } from "./billing/invoicePdf"
-import AccountsWorkspace from "./billing/AccountsWorkspace"
 import {
   printThermalReceipt,
   type ThermalReceiptData,
@@ -43,7 +42,7 @@ type Merchant = {
   id: number
   name: string
 }
-type View = "checkout" | "accounts" | "catalog" | "sales" | "report" | "settings"
+type View = "checkout" | "catalog" | "sales" | "report" | "settings"
 type ReportView = "stock" | "sold"
 type SoldReportItem = {
   id: string
@@ -2028,7 +2027,6 @@ export default function BillingWorkspace({
         <nav>
           {([
             "checkout",
-            "accounts",
             "catalog",
             "sales",
             "report",
@@ -2609,9 +2607,6 @@ export default function BillingWorkspace({
               </div>
             )}
           </>
-        )}
-        {view === "accounts" && (
-          <AccountsWorkspace merchant={merchant} catalog={catalog} />
         )}
         {view === "catalog" && (
           <div

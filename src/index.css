@@ -7520,6 +7520,10 @@ body::-webkit-scrollbar {
   gap: 1rem;
 }
 
+.accounts-portal .billing-workspace-header {
+  grid-template-columns: auto 1fr;
+}
+
 .accounts-loading {
   display: grid;
   min-height: 12rem;
