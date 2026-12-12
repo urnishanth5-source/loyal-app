@@ -102,17 +102,45 @@ const secureTextEqual = async (left: string, right: string) => {
 
 const threeDaysMs = 3 * 24 * 60 * 60 * 1000
 const razorpayCredentials = () => {
-  const replacementKeyId =
-    Deno.env.get("RAZORPAY_API_KEY_ID")?.trim() ?? ""
-  const replacementKeySecret =
-    Deno.env.get("RAZORPAY_API_KEY_SECRET")?.trim() ?? ""
+  const rawReplacementKeyId =
+    Deno.env.get("RAZORPAY_API_KEY_ID") ?? ""
+  const rawReplacementKeySecret =
+    Deno.env.get("RAZORPAY_API_KEY_SECRET") ?? ""
+  const rawFallbackKeyId = Deno.env.get("RAZORPAY_KEY_ID") ?? ""
+  const rawFallbackKeySecret = Deno.env.get("RAZORPAY_KEY_SECRET") ?? ""
+  const replacementKeyId = rawReplacementKeyId.trim()
+  const replacementKeySecret = rawReplacementKeySecret.trim()
   const useReplacement = Boolean(replacementKeyId && replacementKeySecret)
-  const keyId = useReplacement
-    ? replacementKeyId
-    : Deno.env.get("RAZORPAY_KEY_ID")?.trim() ?? ""
-  const keySecret = useReplacement
-    ? replacementKeySecret
-    : Deno.env.get("RAZORPAY_KEY_SECRET")?.trim() ?? ""
+  const rawKeyId = useReplacement
+    ? rawReplacementKeyId
+    : rawFallbackKeyId
+  const rawKeySecret = useReplacement
+    ? rawReplacementKeySecret
+    : rawFallbackKeySecret
+  const keyId = rawKeyId.trim()
+  const keySecret = rawKeySecret.trim()
+  const source = useReplacement
+    ? "RAZORPAY_API_KEY_*"
+    : "RAZORPAY_KEY_*"
+  // TEMPORARY: remove after Razorpay credentials are confirmed in production.
+  console.info("Temporary Razorpay credential diagnostics", {
+    source,
+    keyIdPrefix: keyId.slice(0, 9),
+    selected: {
+      keyIdRawLength: rawKeyId.length,
+      keyIdTrimmedLength: keyId.length,
+      keySecretRawLength: rawKeySecret.length,
+      keySecretTrimmedLength: keySecret.length,
+      keyIdHasWrappingQuotes: /^(['"]).*\1$/.test(keyId),
+      keySecretHasWrappingQuotes: /^(['"]).*\1$/.test(keySecret),
+    },
+    candidates: {
+      replacementKeyIdLength: replacementKeyId.length,
+      replacementKeySecretLength: replacementKeySecret.length,
+      fallbackKeyIdLength: rawFallbackKeyId.trim().length,
+      fallbackKeySecretLength: rawFallbackKeySecret.trim().length,
+    },
+  })
   if (!keyId || !keySecret)
     throw new Error(
       "Razorpay is not configured. Add the Razorpay Key ID and Key Secret in Make Settings.",
@@ -120,9 +148,7 @@ const razorpayCredentials = () => {
   return {
     keyId,
     keySecret,
-    source: useReplacement
-      ? "RAZORPAY_API_KEY_*"
-      : "RAZORPAY_KEY_*",
+    source,
   }
 }
 const razorpayRequest = async (
