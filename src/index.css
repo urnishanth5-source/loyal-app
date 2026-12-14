@@ -12495,6 +12495,157 @@ html[data-connect-plus="true"] #root {
   background: rgb(255 255 255 / 5%);
 }
 
+.connect-platform-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .45rem;
+}
+
+.connect-platform-options > button {
+  display: grid;
+  gap: .18rem;
+  min-height: 4.1rem;
+  align-content: center;
+  padding: .65rem;
+  border: 1px solid #eadff2;
+  border-radius: .85rem;
+  color: #4a2860;
+  background: white;
+  text-align: left;
+}
+
+.connect-platform-options > button b {
+  font-size: .69rem;
+}
+
+.connect-platform-options > button small {
+  color: #927f9c;
+  font-size: .52rem;
+  font-weight: 700;
+}
+
+.connect-platform-options > button.active {
+  border-color: #b95ee0;
+  color: #681b92;
+  background: linear-gradient(145deg, #f6eafa, #fff5fa);
+  box-shadow: 0 .45rem 1.2rem rgb(116 38 158 / 10%);
+}
+
+.connect-setup-panel {
+  margin-top: .8rem;
+}
+
+.connect-setup-status {
+  padding: .95rem;
+  border: 1px solid #e7dcec;
+  border-radius: .95rem;
+  background: white;
+}
+
+.connect-setup-status.available {
+  border-color: #bfe7d1;
+  background: #f3fbf7;
+}
+
+.connect-setup-status.coming-soon {
+  border-color: #e4c9f0;
+  background: #fbf5fe;
+}
+
+.connect-setup-status.unavailable {
+  border-color: #efcad4;
+  background: #fff6f8;
+}
+
+.connect-setup-status > span,
+.connect-update-steps > span {
+  color: #a42cc5;
+  font-size: .56rem;
+  font-weight: 900;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.connect-setup-status > b,
+.connect-update-steps > b {
+  display: block;
+  margin-top: .25rem;
+  color: #38184d;
+  font-size: .8rem;
+}
+
+.connect-setup-status p,
+.connect-install-steps p,
+.connect-update-steps p {
+  margin: .35rem 0 0;
+  color: #786584;
+  font-size: .61rem;
+  line-height: 1.55;
+}
+
+.connect-install-steps {
+  display: grid;
+  gap: .55rem;
+  margin: .65rem 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: connect-step;
+}
+
+.connect-install-steps > li {
+  position: relative;
+  padding: .75rem .75rem .75rem 2.45rem;
+  border: 1px solid #eadff2;
+  border-radius: .85rem;
+  background: white;
+  counter-increment: connect-step;
+}
+
+.connect-install-steps > li::before {
+  content: counter(connect-step);
+  position: absolute;
+  display: grid;
+  width: 1.35rem;
+  height: 1.35rem;
+  top: .7rem;
+  left: .65rem;
+  place-items: center;
+  border-radius: .45rem;
+  color: white;
+  background: linear-gradient(135deg, #8e25dc, #df3f99);
+  font-size: .58rem;
+  font-weight: 900;
+}
+
+.connect-install-steps > li > b {
+  display: block;
+  color: #4a2860;
+  font-size: .65rem;
+}
+
+.connect-install-steps code,
+.connect-update-steps code {
+  display: block;
+  margin-top: .4rem;
+  padding: .52rem .6rem;
+  overflow-x: auto;
+  border: 1px solid #e6d8ed;
+  border-radius: .58rem;
+  color: #642384;
+  background: #f8f2fb;
+  font-size: .56rem;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.connect-update-steps {
+  margin-top: .75rem;
+  padding: .9rem;
+  border: 1px solid #e5d3ee;
+  border-radius: .95rem;
+  background: linear-gradient(145deg, #fbf6fe, #fff);
+}
+
 .connect-platform-status {
   padding: 1rem;
   border-radius: 1rem;
@@ -12892,6 +13043,10 @@ html[data-connect-plus="true"] #root {
 
 @media (max-width: 760px) {
   .connect-plus-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .connect-platform-options {
     grid-template-columns: 1fr;
   }
 

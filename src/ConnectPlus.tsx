@@ -8,6 +8,7 @@ type ConnectCustomer = {
 }
 
 type IslandView = "home" | "add" | "issue" | "manual" | "nfc" | "rfid"
+type SetupPlatform = "windows" | "android" | "desktop-unavailable"
 
 type DesktopBridge = {
   setExpanded: (expanded: boolean) => void
@@ -369,7 +370,13 @@ export default function ConnectPlus({
   onOpenRfid: () => void
 }) {
   const platform = getPlatform()
-  const supported = platform === "windows" || platform === "android"
+  const [setupPlatform, setSetupPlatform] = useState<SetupPlatform>(
+    platform === "windows"
+      ? "windows"
+      : platform === "android"
+        ? "android"
+        : "desktop-unavailable",
+  )
   useEffect(() => {
     if (!desktopMode) return
     document.documentElement.dataset.connectPlus = "true"
@@ -412,50 +419,149 @@ export default function ConnectPlus({
         </header>
         <div className="connect-plus-layout">
           <div className="connect-plus-info">
-            <div className={`connect-platform-status ${supported ? "ready" : "blocked"}`}>
-              <span>{supported ? "Device detected" : "Unavailable"}</span>
-              <b>
-                {platform === "windows"
-                  ? "Windows is supported"
-                  : platform === "android"
-                    ? "Android tablet detected"
-                    : "Not available for your device"}
-              </b>
-              <p>
-                {platform === "windows"
-                  ? "Install the Windows companion to keep this island above other apps."
-                  : platform === "android"
-                    ? "The Android companion requires Display over other apps permission."
-                    : "Connect+ is not available on macOS or Linux. You can still use the preview here."}
-              </p>
+            <div className="connect-platform-options" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupPlatform === "windows"}
+                className={setupPlatform === "windows" ? "active" : ""}
+                onClick={() => setSetupPlatform("windows")}
+              >
+                <b>Windows</b>
+                <small>Available</small>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupPlatform === "android"}
+                className={setupPlatform === "android" ? "active" : ""}
+                onClick={() => setSetupPlatform("android")}
+              >
+                <b>Android</b>
+                <small>Coming soon</small>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupPlatform === "desktop-unavailable"}
+                className={
+                  setupPlatform === "desktop-unavailable" ? "active" : ""
+                }
+                onClick={() => setSetupPlatform("desktop-unavailable")}
+              >
+                <b>macOS / Linux</b>
+                <small>Not available</small>
+              </button>
             </div>
-            <div className="connect-plus-steps">
-              <b>How Connect+ works</b>
-              <ol>
-                <li>Sign in with your Perklyn business account.</li>
-                <li>Open Connect+ and keep the companion running.</li>
-                <li>Use the draggable island above your other software.</li>
-              </ol>
-            </div>
-            {platform === "windows" ? (
-              <div className="connect-plus-install">
-                <b>Windows companion</b>
-                <p>
-                  Build the installer on Windows with the included Connect+
-                  desktop package, then sign in using your normal Perklyn account.
-                </p>
-                <code>pnpm connect:dist:win</code>
+            {setupPlatform === "windows" && (
+              <div className="connect-setup-panel" role="tabpanel">
+                <div className="connect-setup-status available">
+                  <span>Available</span>
+                  <b>Install Connect+ on Windows</b>
+                  <p>
+                    Use Windows PowerShell. Complete each step in order and wait
+                    for the PowerShell prompt to return before continuing.
+                  </p>
+                </div>
+                <ol className="connect-install-steps">
+                  <li>
+                    <b>Open Windows PowerShell and clone the project.</b>
+                    <code>
+                      git clone
+                      https://github.com/urnishanth5-source/loyal-app.git
+                    </code>
+                    <code>cd loyal-app</code>
+                  </li>
+                  <li>
+                    <b>Install Node.js.</b>
+                    <code>winget install OpenJS.NodeJS.LTS</code>
+                    <p>
+                      Enter <strong>Y</strong> if Windows asks you to accept the
+                      source agreement.
+                    </p>
+                  </li>
+                  <li>
+                    <b>Close PowerShell and open a new PowerShell window.</b>
+                  </li>
+                  <li>
+                    <b>Verify npm and install pnpm.</b>
+                    <code>npm.cmd --version</code>
+                    <code>npm.cmd install --global pnpm@10.34.3</code>
+                    <code>pnpm.cmd --version</code>
+                  </li>
+                  <li>
+                    <b>Open the project and install its packages.</b>
+                    <code>cd C:\Users\HP\loyal-app</code>
+                    <code>pnpm.cmd install</code>
+                    <p>
+                      Wait until PowerShell shows{" "}
+                      <strong>PS C:\Users\HP\loyal-app&gt;</strong> again.
+                    </p>
+                  </li>
+                  <li>
+                    <b>Build the Windows installer.</b>
+                    <code>pnpm.cmd connect:dist:win</code>
+                    <p>
+                      This can take several minutes and download Electron and
+                      NSIS files. Keep PowerShell open until it finishes.
+                    </p>
+                  </li>
+                  <li>
+                    <b>Open the installer output folder.</b>
+                    <code>explorer .\release-connect-plus</code>
+                  </li>
+                  <li>
+                    <b>Install and use Connect+.</b>
+                    <p>
+                      Run <strong>Perklyn-Connect-Setup-1.0.1.exe</strong>, sign
+                      in with your business account, and open Perklyn Connect+
+                      whenever you want to use the floating island. You can pin
+                      it to the taskbar or create a desktop shortcut.
+                    </p>
+                  </li>
+                </ol>
+                <div className="connect-update-steps">
+                  <span>Updating Connect+</span>
+                  <b>Build and install the latest version</b>
+                  <p>Run these commands in PowerShell:</p>
+                  <code>cd C:\Users\HP\loyal-app</code>
+                  <code>git pull</code>
+                  <code>pnpm.cmd install</code>
+                  <code>pnpm.cmd connect:dist:win</code>
+                  <code>explorer .\release-connect-plus</code>
+                  <p>
+                    Close the existing Connect+ app, then run the newest
+                    Perklyn-Connect-Setup installer from that folder.
+                  </p>
+                </div>
               </div>
-            ) : platform === "android" ? (
-              <div className="connect-plus-install">
-                <b>Android tablet</b>
-                <p>
-                  Use the preview now. System-wide floating requires a native
-                  Android companion with overlay permission and is not provided by
-                  the browser/PWA.
-                </p>
+            )}
+            {setupPlatform === "android" && (
+              <div className="connect-setup-panel" role="tabpanel">
+                <div className="connect-setup-status coming-soon">
+                  <span>Coming soon</span>
+                  <b>Connect+ for Android</b>
+                  <p>
+                    The Android floating companion is in development. You can
+                    continue using the Perklyn web app and the interactive
+                    preview while it is being prepared.
+                  </p>
+                </div>
               </div>
-            ) : null}
+            )}
+            {setupPlatform === "desktop-unavailable" && (
+              <div className="connect-setup-panel" role="tabpanel">
+                <div className="connect-setup-status unavailable">
+                  <span>Not available</span>
+                  <b>macOS and Linux are not supported</b>
+                  <p>
+                    Connect+ cannot be installed on macOS or Linux. The Perklyn
+                    website remains available, and you can still explore the
+                    island preview here.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
           <div className="connect-plus-preview">
             <span>Interactive preview</span>
