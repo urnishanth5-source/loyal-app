@@ -11,6 +11,7 @@ import { useAppTheme } from "./AppChrome"
 import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
+import CustomerInsights from "./CustomerInsights"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
@@ -4764,6 +4765,7 @@ function BusinessDashboard({
   const [showBilling, setShowBilling] = useState(false)
   const [showAccounts, setShowAccounts] = useState(false)
   const [showConnectPlus, setShowConnectPlus] = useState(false)
+  const [showCustomerInsights, setShowCustomerInsights] = useState(false)
   const [featureAccessNotice, setFeatureAccessNotice] = useState<
     "billing" | "accounts" | null
   >(null)
@@ -5399,6 +5401,19 @@ function BusinessDashboard({
                   >
                     <Icon name="plus" size={18} />
                     Connect+
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="customer-insights-feature"
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () =>
+                        setShowCustomerInsights(true),
+                      )
+                    }
+                  >
+                    <Icon name="spark" size={18} />
+                    Customer Insights
                   </button>
                   <button
                     type="button"
@@ -6460,6 +6475,23 @@ function BusinessDashboard({
           onOpenRfid={() => {
             setShowConnectPlus(false)
             setShowRfid(true)
+          }}
+        />
+      )}
+      {showCustomerInsights && (
+        <CustomerInsights
+          businessId={merchant.id}
+          businessName={merchant.name}
+          billingEnabled={
+            merchant.billingEnabled !== false &&
+            canUseSubscriptionFeature("billing")
+          }
+          customers={customers}
+          activities={activities}
+          onClose={() => setShowCustomerInsights(false)}
+          onOpenBilling={() => {
+            setShowCustomerInsights(false)
+            openBilling()
           }}
         />
       )}

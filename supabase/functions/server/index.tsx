@@ -5195,6 +5195,66 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
   return c.json({ invoices: (data ?? []).map(invoiceSummaryResponse) })
 })
 
+app.get(`${prefix}/billing/insights/customers`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.query("businessId"))
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  const { data: invoices, error: invoiceError } = await adminClient()
+    .from("billing_invoices")
+    .select(
+      "id, customer_name, customer_phone, total_paise, points_awarded, status",
+    )
+    .eq("business_id", businessId)
+    .neq("status", "refunded")
+    .not("customer_phone", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1000)
+  if (invoiceError) throw invoiceError
+  const customerInvoices = (invoices ?? []).filter(
+    (invoice: any) => normalizePhone(invoice.customer_phone ?? "").length >= 7,
+  )
+  if (customerInvoices.length === 0) return c.json({ customers: [] })
+  const invoiceIds = customerInvoices.map((invoice: any) => invoice.id)
+  const productQuantity = new Map<string, number>()
+  for (let index = 0; index < invoiceIds.length; index += 100) {
+    const { data: items, error } = await adminClient()
+      .from("billing_invoice_items")
+      .select("invoice_id, quantity, item_type")
+      .in("invoice_id", invoiceIds.slice(index, index + 100))
+      .eq("item_type", "product")
+    if (error) throw error
+    for (const item of items ?? [])
+      productQuantity.set(
+        item.invoice_id,
+        (productQuantity.get(item.invoice_id) ?? 0) + Number(item.quantity ?? 0),
+      )
+  }
+  const grouped = new Map<string, any>()
+  for (const invoice of customerInvoices) {
+    const key = normalizePhone(invoice.customer_phone)
+    const current = grouped.get(key) ?? {
+      customerName: invoice.customer_name || "Perklyn customer",
+      customerPhone: invoice.customer_phone,
+      productQuantity: 0,
+      invoiceCount: 0,
+      totalPaise: 0,
+      pointsAwarded: 0,
+    }
+    current.productQuantity += productQuantity.get(invoice.id) ?? 0
+    current.invoiceCount += 1
+    current.totalPaise += Number(invoice.total_paise ?? 0)
+    current.pointsAwarded += Number(invoice.points_awarded ?? 0)
+    grouped.set(key, current)
+  }
+  return c.json({
+    customers: [...grouped.values()].sort(
+      (a, b) => b.productQuantity - a.productQuantity,
+    ),
+  })
+})
+
 app.get(`${prefix}/billing/reports/sold`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
