@@ -10,6 +10,7 @@ import QRCode from "qrcode"
 import { useAppTheme } from "./AppChrome"
 import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
+import ConnectPlus from "./ConnectPlus"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
@@ -4736,6 +4737,7 @@ function BusinessDashboard({
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
   const [showAccounts, setShowAccounts] = useState(false)
+  const [showConnectPlus, setShowConnectPlus] = useState(false)
   const [featureAccessNotice, setFeatureAccessNotice] = useState<
     "billing" | "accounts" | null
   >(null)
@@ -4978,6 +4980,47 @@ function BusinessDashboard({
       setPointUpdating(false)
     }
   }
+  const issueConnectPoints = async (customerId: number, amount: number) => {
+    const customer = customers.find((item) => item.id === customerId)
+    if (!customer) throw new Error("Choose a valid customer.")
+    const result = await apiRequest<{ balance: number }>("/adjust-points", {
+      method: "POST",
+      body: JSON.stringify({
+        businessId: merchant.id,
+        phone: customer.phone,
+        customerName: customer.name,
+        customerReward: customer.reward,
+        delta: amount,
+      }),
+    })
+    setCustomers((items) =>
+      items.map((item) =>
+        item.id === customerId ? { ...item, points: result.balance } : item,
+      ),
+    )
+    setActivities((items) => [
+      {
+        id: Date.now() + Math.random(),
+        businessId: merchant.id,
+        customerName: customer.name,
+        phone: customer.phone,
+        type: "issued",
+        points: amount,
+        description: "Points issued from Connect+",
+        occurredAt: new Intl.DateTimeFormat("en", {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(new Date()),
+      },
+      ...items,
+    ])
+  }
+  const issueConnectNfcPoints = async (amount: number, reason: string) => {
+    await apiRequest("/nfc/issues", {
+      method: "POST",
+      body: JSON.stringify({ businessId: merchant.id, amount, reason }),
+    })
+  }
   const updateReward = (reward: string) => {
     if (!selectedId || !selected) return
     const updated = { ...selected, reward }
@@ -5028,18 +5071,21 @@ function BusinessDashboard({
       })
     }
   }
-  const addCustomer = (event: FormEvent) => {
-    event.preventDefault()
+  const createCustomer = async (name: string, phone: string) => {
     const customer = {
       id: Date.now(),
-      name: newName,
-      phone: newPhone,
+      name,
+      phone,
       points: 0,
       reward: "Welcome reward",
       joined: "Just now",
     }
     setCustomers((items) => [customer, ...items])
     onCustomerAdded(customer, merchant.id)
+  }
+  const addCustomer = (event: FormEvent) => {
+    event.preventDefault()
+    void createCustomer(newName, newPhone)
     setNewName("")
     setNewPhone("")
     setShowAdd(false)
@@ -5185,6 +5231,42 @@ function BusinessDashboard({
     }
   }
 
+  const connectPlusMode =
+    new URLSearchParams(window.location.search).get("connectPlus") === "1"
+
+  if (connectPlusMode && showNfc) {
+    return (
+      <NfcManager
+        businessId={merchant.id}
+        onClose={() => setShowNfc(false)}
+        onClaimed={syncNfcReporting}
+      />
+    )
+  }
+  if (connectPlusMode && showRfid) {
+    return (
+      <RfidWorkspace
+        business={merchant}
+        onClose={() => setShowRfid(false)}
+        onDataChanged={syncNfcReporting}
+      />
+    )
+  }
+  if (connectPlusMode) {
+    return (
+      <ConnectPlus
+        businessName={merchant.name}
+        customers={customers}
+        desktopMode
+        onClose={() => window.perklynDesktop?.close()}
+        onAddCustomer={createCustomer}
+        onIssueManual={issueConnectPoints}
+        onIssueNfc={issueConnectNfcPoints}
+        onOpenRfid={() => setShowRfid(true)}
+      />
+    )
+  }
+
   return (
     <div className="app-dashboard business-portal-theme min-h-screen bg-[#f8f3ff]">
       <DashboardHeader
@@ -5269,6 +5351,19 @@ function BusinessDashboard({
                   <small>Choose what you want to manage</small>
                 </div>
                 <div className="business-features-grid">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="connect-plus-feature"
+                    onClick={() =>
+                      openSubscribedFeature("loyalty", () =>
+                        setShowConnectPlus(true),
+                      )
+                    }
+                  >
+                    <Icon name="plus" size={18} />
+                    Connect+
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -6307,6 +6402,20 @@ function BusinessDashboard({
             <AccountsWorkspace merchant={merchant} />
           </main>
         </div>
+      )}
+      {showConnectPlus && (
+        <ConnectPlus
+          businessName={merchant.name}
+          customers={customers}
+          onClose={() => setShowConnectPlus(false)}
+          onAddCustomer={createCustomer}
+          onIssueManual={issueConnectPoints}
+          onIssueNfc={issueConnectNfcPoints}
+          onOpenRfid={() => {
+            setShowConnectPlus(false)
+            setShowRfid(true)
+          }}
+        />
       )}
       {featureAccessNotice && (
         <div

@@ -12405,6 +12405,487 @@ html[data-portal-theme="business"] body :is(
   color: var(--biz-violet) !important;
 }
 
+/* Connect+ business companion */
+html[data-connect-plus="true"],
+html[data-connect-plus="true"] body,
+html[data-connect-plus="true"] #root {
+  min-width: 0;
+  background: transparent !important;
+}
+
+.connect-plus-backdrop {
+  position: fixed;
+  z-index: 110;
+  display: grid;
+  inset: 0;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(15 4 25 / 72%);
+  backdrop-filter: blur(14px);
+}
+
+.connect-plus-workspace {
+  width: min(100%, 68rem);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: clamp(1.2rem, 3vw, 2rem);
+  border: 1px solid rgb(255 255 255 / 15%);
+  border-radius: 1.8rem;
+  color: #f7effc;
+  background:
+    radial-gradient(circle at 88% 8%, rgb(255 79 163 / 18%), transparent 26rem),
+    radial-gradient(circle at 8% 88%, rgb(123 35 199 / 20%), transparent 28rem),
+    linear-gradient(145deg, #2a0c42, #150720);
+  box-shadow: 0 2rem 6rem rgb(0 0 0 / 46%);
+}
+
+.connect-plus-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.connect-plus-header h2 {
+  margin: .3rem 0 0;
+  color: white;
+  font-size: clamp(2rem, 4vw, 3.1rem);
+  letter-spacing: -.06em;
+}
+
+.connect-plus-header p {
+  margin: .45rem 0 0;
+  color: rgb(242 224 250 / 63%);
+  font-size: .8rem;
+}
+
+.connect-plus-header > button {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 13%);
+  border-radius: .85rem;
+  color: white;
+  background: rgb(255 255 255 / 7%);
+  font-size: 1.4rem;
+}
+
+.connect-plus-layout {
+  display: grid;
+  grid-template-columns: minmax(18rem, .8fr) minmax(22rem, 1.2fr);
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.connect-plus-info,
+.connect-plus-preview {
+  padding: 1rem;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 1.25rem;
+  background: rgb(255 255 255 / 5%);
+}
+
+.connect-platform-status {
+  padding: 1rem;
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 6%);
+}
+
+.connect-platform-status.ready {
+  border: 1px solid rgb(118 235 178 / 26%);
+  background: rgb(47 153 101 / 12%);
+}
+
+.connect-platform-status.blocked {
+  border: 1px solid rgb(255 142 172 / 25%);
+  background: rgb(177 46 83 / 12%);
+}
+
+.connect-platform-status span,
+.connect-plus-preview > span {
+  color: #ff8dc9;
+  font-size: .62rem;
+  font-weight: 900;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.connect-platform-status b {
+  display: block;
+  margin-top: .3rem;
+  color: white;
+  font-size: 1rem;
+}
+
+.connect-platform-status p,
+.connect-plus-install p,
+.connect-plus-preview > p {
+  margin: .4rem 0 0;
+  color: rgb(239 222 248 / 62%);
+  font-size: .68rem;
+  line-height: 1.6;
+}
+
+.connect-plus-steps,
+.connect-plus-install {
+  margin-top: .8rem;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 5%);
+}
+
+.connect-plus-steps > b,
+.connect-plus-install > b {
+  color: white;
+  font-size: .78rem;
+}
+
+.connect-plus-steps ol {
+  display: grid;
+  gap: .45rem;
+  margin: .7rem 0 0;
+  padding-left: 1.1rem;
+  color: rgb(239 222 248 / 67%);
+  font-size: .68rem;
+  line-height: 1.5;
+}
+
+.connect-plus-install code {
+  display: block;
+  margin-top: .7rem;
+  padding: .65rem;
+  overflow-x: auto;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: .65rem;
+  color: #f7c9ff;
+  background: rgb(10 3 17 / 46%);
+  font-size: .66rem;
+}
+
+.connect-plus-preview {
+  display: grid;
+  min-height: 33rem;
+  align-content: start;
+  background:
+    linear-gradient(rgb(255 255 255 / 3%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 3%) 1px, transparent 1px),
+    rgb(10 3 17 / 34%);
+  background-size: 24px 24px;
+}
+
+.connect-plus-preview .connect-island {
+  margin: 1.5rem auto 0;
+}
+
+.connect-desktop-shell {
+  display: grid;
+  min-height: 100vh;
+  place-items: start end;
+  padding: 0;
+  background: transparent;
+}
+
+.connect-island {
+  width: min(100%, 23rem);
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 1.5rem;
+  color: white;
+  background:
+    radial-gradient(circle at 90% 0, rgb(255 79 163 / 24%), transparent 14rem),
+    linear-gradient(145deg, rgb(43 13 66 / 98%), rgb(20 6 31 / 98%));
+  box-shadow: 0 1.4rem 4rem rgb(0 0 0 / 42%), inset 0 1px 0 rgb(255 255 255 / 10%);
+  transition: width .2s ease, border-radius .2s ease;
+}
+
+.connect-island.collapsed {
+  width: 13.5rem;
+  border-radius: 999px;
+}
+
+.connect-island.desktop {
+  -webkit-app-region: no-drag;
+}
+
+.connect-island-head {
+  display: flex;
+  min-height: 3.8rem;
+  align-items: center;
+  gap: .65rem;
+  padding: .6rem .8rem;
+  -webkit-app-region: drag;
+}
+
+.connect-island-head button,
+.connect-island-body :is(button, input) {
+  -webkit-app-region: no-drag;
+}
+
+.connect-island-logo {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: .9rem;
+  color: white;
+  background: linear-gradient(135deg, #9d2ce8, #ff4fa3);
+  font-size: 1rem;
+  font-weight: 900;
+  box-shadow: 0 .5rem 1rem rgb(132 30 199 / 28%);
+}
+
+.connect-island-head > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+}
+
+.connect-island-head b {
+  font-size: .82rem;
+}
+
+.connect-island-head small {
+  overflow: hidden;
+  color: rgb(239 222 248 / 56%);
+  font-size: .56rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connect-island-head button {
+  margin-left: auto;
+  padding: .35rem .55rem;
+  border: 0;
+  border-radius: .55rem;
+  color: #eecdfa;
+  background: rgb(255 255 255 / 8%);
+  font-size: .61rem;
+  font-weight: 800;
+}
+
+.connect-island-head .connect-island-collapse {
+  margin-left: .2rem;
+  font-size: .9rem;
+}
+
+.connect-island-body {
+  display: grid;
+  gap: .65rem;
+  max-height: 34rem;
+  overflow-y: auto;
+  padding: .2rem .8rem .85rem;
+}
+
+.connect-island-kicker {
+  color: #ff8dc9;
+  font-size: .58rem;
+  font-weight: 900;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.connect-island-action {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  gap: .1rem .65rem;
+  padding: .8rem;
+  border: 1px solid rgb(255 255 255 / 11%);
+  border-radius: .9rem;
+  color: white;
+  background: rgb(255 255 255 / 7%);
+  text-align: left;
+}
+
+.connect-island-action > span {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  grid-row: 1 / 3;
+  place-items: center;
+  border-radius: .65rem;
+  color: #ffd2ea;
+  background: rgb(157 44 232 / 30%);
+  font-weight: 900;
+}
+
+.connect-island-action b {
+  font-size: .73rem;
+}
+
+.connect-island-action small {
+  color: rgb(239 222 248 / 53%);
+  font-size: .57rem;
+}
+
+.connect-issue-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .45rem;
+}
+
+.connect-issue-options button {
+  display: grid;
+  gap: .3rem;
+  min-height: 5.3rem;
+  align-content: center;
+  padding: .6rem;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: .8rem;
+  color: white;
+  background: rgb(255 255 255 / 7%);
+}
+
+.connect-issue-options b {
+  font-size: .68rem;
+}
+
+.connect-issue-options small {
+  color: rgb(239 222 248 / 52%);
+  font-size: .52rem;
+  line-height: 1.4;
+}
+
+.connect-island-form {
+  display: grid;
+  gap: .6rem;
+}
+
+.connect-island-form > b,
+.connect-hardware-card > b {
+  font-size: .78rem;
+}
+
+.connect-island-form label {
+  display: grid;
+  gap: .3rem;
+  color: rgb(239 222 248 / 65%);
+  font-size: .58rem;
+  font-weight: 800;
+}
+
+.connect-island-form input {
+  width: 100%;
+  min-height: 2.45rem;
+  padding: 0 .7rem;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: .7rem;
+  outline: none;
+  color: white;
+  background: rgb(5 1 10 / 42%);
+  font-size: .68rem;
+}
+
+.connect-island-form input:focus {
+  border-color: #b951ee;
+  box-shadow: 0 0 0 3px rgb(157 44 232 / 16%);
+}
+
+.connect-island-form > button,
+.connect-hardware-card > button {
+  min-height: 2.5rem;
+  border: 0;
+  border-radius: .7rem;
+  color: white;
+  background: linear-gradient(135deg, #8e25dc, #df3f99);
+  font-size: .67rem;
+  font-weight: 900;
+}
+
+.connect-island-form > button:disabled {
+  opacity: .5;
+}
+
+.connect-customer-results {
+  display: grid;
+  gap: .3rem;
+  max-height: 10rem;
+  overflow-y: auto;
+}
+
+.connect-customer-results button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .55rem .65rem;
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: .65rem;
+  color: white;
+  background: rgb(255 255 255 / 5%);
+  text-align: left;
+}
+
+.connect-customer-results button.selected {
+  border-color: #be55ee;
+  background: rgb(157 44 232 / 22%);
+}
+
+.connect-customer-results span {
+  display: grid;
+}
+
+.connect-customer-results b,
+.connect-customer-results strong {
+  font-size: .61rem;
+}
+
+.connect-customer-results small {
+  color: rgb(239 222 248 / 50%);
+  font-size: .5rem;
+}
+
+.connect-hardware-card {
+  display: grid;
+  gap: .6rem;
+  padding: .85rem;
+  border: 1px solid rgb(255 255 255 / 11%);
+  border-radius: .9rem;
+  background: rgb(255 255 255 / 6%);
+}
+
+.connect-hardware-card > span {
+  width: max-content;
+  padding: .25rem .45rem;
+  border-radius: 999px;
+  color: #ffc5e4;
+  background: rgb(255 79 163 / 17%);
+  font-size: .55rem;
+  font-weight: 900;
+}
+
+.connect-hardware-card p {
+  margin: 0;
+  color: rgb(239 222 248 / 58%);
+  font-size: .6rem;
+  line-height: 1.55;
+}
+
+.connect-island-message {
+  padding: .6rem .7rem;
+  border: 1px solid rgb(120 229 177 / 20%);
+  border-radius: .65rem;
+  color: #b9f3d7;
+  background: rgb(44 143 93 / 14%);
+  font-size: .6rem;
+}
+
+.business-features-grid button.connect-plus-feature {
+  border-color: rgb(255 118 190 / 42%);
+  background: linear-gradient(135deg, rgb(157 44 232 / 76%), rgb(255 79 163 / 62%));
+}
+
+@media (max-width: 760px) {
+  .connect-plus-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .connect-plus-preview {
+    min-height: 31rem;
+  }
+}
+
 html[data-portal-theme="business"] body :is(
   .btn-primary,
   .features-trigger.active,
