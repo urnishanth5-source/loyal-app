@@ -423,6 +423,44 @@ button {
   transform: translateY(-1px);
 }
 
+.support-options > button.ai-support-option {
+  border-color: #e4d4f4;
+  background: linear-gradient(135deg, #fcf8ff, #fff7fb);
+}
+
+.support-options > button.ai-support-option i {
+  color: white;
+  background: linear-gradient(135deg, #7b23c7, #ff4fa3);
+}
+
+.settings-switch {
+  display: flex;
+  width: 2.7rem;
+  height: 1.5rem;
+  align-items: center;
+  padding: .16rem;
+  border-radius: 999px;
+  background: #d9cfdf;
+  transition: background .2s ease;
+}
+
+.settings-switch > span {
+  width: 1.18rem;
+  height: 1.18rem;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 .15rem .4rem rgb(52 20 72 / 22%);
+  transition: transform .2s ease;
+}
+
+.settings-switch.on {
+  background: linear-gradient(135deg, #7b23c7, #ff4fa3);
+}
+
+.settings-switch.on > span {
+  transform: translateX(1.2rem);
+}
+
 .support-options > button.account-delete-option {
   border-color: #f0d3da;
   color: #7c3046;
@@ -9553,6 +9591,11 @@ html[data-theme="dark"] .admin-business-list article {
   border-color: rgb(255 255 255 / 12%);
   background: linear-gradient(145deg, rgb(62 23 91 / 82%), rgb(30 11 48 / 88%));
   box-shadow: 0 1.1rem 2.8rem rgb(0 0 0 / 24%), inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+
+html[data-theme="dark"] .support-options > button.ai-support-option {
+  border-color: rgb(255 255 255 / 14%);
+  background: linear-gradient(135deg, rgb(123 35 199 / 24%), rgb(255 79 163 / 12%));
 }
 
 html[data-theme="dark"] .app-dashboard :is(

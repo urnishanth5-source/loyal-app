@@ -1,7 +1,25 @@
-import { ReactNode, useEffect, useMemo, useState } from "react"
+import {
+  createContext,
+  ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react"
 
 type Consent = "accepted" | "essential" | null
 type Theme = "light" | "dark"
+
+const ThemeContext = createContext<{
+  theme: Theme
+  setTheme: (theme: Theme) => void
+} | null>(null)
+
+export const useAppTheme = () => {
+  const value = useContext(ThemeContext)
+  if (!value) throw new Error("useAppTheme must be used inside AppChrome")
+  return value
+}
 
 const consentKey = "perklyn-cookie-consent"
 const themeKey = "perklyn-theme"
@@ -34,9 +52,7 @@ export default function AppChrome({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = readStoredValue(themeKey)
     if (stored === "dark" || stored === "light") return stored
-    return window.matchMedia("(prefers-color-scheme: dark)").matches
-      ? "dark"
-      : "light"
+    return "light"
   })
   const [consent, setConsent] = useState<Consent>(() => {
     const stored = readStoredValue(consentKey)
@@ -121,7 +137,7 @@ export default function AppChrome({ children }: { children: ReactNode }) {
   }
 
   return (
-    <>
+    <ThemeContext.Provider value={{ theme, setTheme }}>
       <div
         className="scroll-progress"
         style={{ transform: `scaleX(${scrollProgress / 100})` }}
@@ -197,6 +213,6 @@ export default function AppChrome({ children }: { children: ReactNode }) {
           </div>
         </aside>
       )}
-    </>
+    </ThemeContext.Provider>
   )
 }

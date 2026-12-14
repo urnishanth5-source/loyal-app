@@ -7,6 +7,7 @@ import {
   useState,
 } from "react"
 import QRCode from "qrcode"
+import { useAppTheme } from "./AppChrome"
 import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
@@ -2167,8 +2168,10 @@ function DashboardHeader({
 }
 
 function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const { theme, setTheme } = useAppTheme()
+  const [showAiUpcoming, setShowAiUpcoming] = useState(false)
   const callSupport = () => {
-    window.location.href = "tel:+18005550110"
+    window.location.href = "tel:+917010113277"
   }
   const emailSupport = () => {
     window.location.href =
@@ -2187,10 +2190,10 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div>
             <div className="page-kicker">Settings</div>
             <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
-              Customer care
+              Settings & support
             </div>
             <p className="mt-2 text-sm text-[#84768c]">
-              Our support team is ready to help with your Perklyn account.
+              Manage your app experience or contact Perklyn customer care.
             </p>
           </div>
           <button className="icon-button" onClick={onClose}>
@@ -2204,8 +2207,8 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
             </i>
             <span>
               <b>Call customer care</b>
-              <small>+1 800 555 0110</small>
-              <em>Available Mon–Sat, 8 AM–8 PM</em>
+              <small>+91 70101 13277</small>
+              <em>Call us for help with your account or rewards</em>
             </span>
             <Icon name="chevron" size={18} />
           </button>
@@ -2217,6 +2220,41 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
               <b>Email customer care</b>
               <small>nishanth@perklyn.in</small>
               <em>Usually replies within one business day</em>
+            </span>
+            <Icon name="chevron" size={18} />
+          </button>
+          <button
+            className="appearance-option"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            aria-pressed={theme === "dark"}
+          >
+            <i>
+              <Icon name={theme === "dark" ? "spark" : "settings"} size={22} />
+            </i>
+            <span>
+              <b>Dark mode</b>
+              <small>{theme === "dark" ? "On" : "Off"}</small>
+              <em>Light mode is the default appearance</em>
+            </span>
+            <span className={`settings-switch ${theme === "dark" ? "on" : ""}`}>
+              <span />
+            </span>
+          </button>
+          <button
+            className="ai-support-option"
+            onClick={() => setShowAiUpcoming(true)}
+          >
+            <i>
+              <Icon name="spark" size={22} />
+            </i>
+            <span>
+              <b>AI customer service</b>
+              <small>{showAiUpcoming ? "Upcoming" : "Coming soon"}</small>
+              <em>
+                {showAiUpcoming
+                  ? "Upcoming — our AI support assistant is in development."
+                  : "Get instant help from Perklyn’s AI assistant"}
+              </em>
             </span>
             <Icon name="chevron" size={18} />
           </button>
@@ -2238,8 +2276,9 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
         <div className="support-note">
           <Icon name="check" size={17} />
           <span>
-            For point or reward questions, include the business name and your
-            registered phone number.
+            Need help? Message or call +91 70101 13277, or email
+            nishanth@perklyn.in. For point or reward questions, include the
+            business name and your registered phone number.
           </span>
         </div>
       </section>
