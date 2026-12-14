@@ -2173,6 +2173,9 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
   const callSupport = () => {
     window.location.href = "tel:+917010113277"
   }
+  const messageSupport = () => {
+    window.location.href = "sms:+917010113277"
+  }
   const emailSupport = () => {
     window.location.href =
       "mailto:nishanth@perklyn.in?subject=Perklyn%20support"
@@ -2220,6 +2223,17 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
               <b>Email customer care</b>
               <small>nishanth@perklyn.in</small>
               <em>Usually replies within one business day</em>
+            </span>
+            <Icon name="chevron" size={18} />
+          </button>
+          <button onClick={messageSupport}>
+            <i>
+              <Icon name="phone" size={22} />
+            </i>
+            <span>
+              <b>Message customer care</b>
+              <small>+91 70101 13277</small>
+              <em>Send a message from your phone</em>
             </span>
             <Icon name="chevron" size={18} />
           </button>
@@ -2273,6 +2287,15 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
             <Icon name="chevron" size={18} />
           </button>
         </div>
+        {showAiUpcoming && (
+          <div className="ai-upcoming-message" role="status">
+            <Icon name="spark" size={18} />
+            <span>
+              <b>Upcoming</b>
+              AI customer service is currently in development.
+            </span>
+          </div>
+        )}
         <div className="support-note">
           <Icon name="check" size={17} />
           <span>
@@ -2295,6 +2318,8 @@ function BusinessSubscriptionDialog({
   onClose: () => void
   onChanged: () => void
 }) {
+  const { theme, setTheme } = useAppTheme()
+  const [showAiUpcoming, setShowAiUpcoming] = useState(false)
   const [subscription, setSubscription] =
     useState<BusinessSubscription | null>(merchant.subscription ?? null)
   const [tiers, setTiers] = useState<SubscriptionTier[]>([])
@@ -2521,6 +2546,90 @@ function BusinessSubscriptionDialog({
                     </button>
                   </>
                 )}
+            </div>
+            <div className="business-settings-support">
+              <div>
+                <b>Customer care & appearance</b>
+                <span>Support options for your business account</span>
+              </div>
+              <div className="support-options">
+                <button
+                  onClick={() => {
+                    window.location.href = "sms:+917010113277"
+                  }}
+                >
+                  <i>
+                    <Icon name="phone" size={22} />
+                  </i>
+                  <span>
+                    <b>Message customer care</b>
+                    <small>+91 70101 13277</small>
+                    <em>Send us a message for business account support</em>
+                  </span>
+                  <Icon name="chevron" size={18} />
+                </button>
+                <button
+                  onClick={() => {
+                    window.location.href =
+                      "mailto:nishanth@perklyn.in?subject=Perklyn%20business%20support"
+                  }}
+                >
+                  <i>
+                    <Icon name="card" size={22} />
+                  </i>
+                  <span>
+                    <b>Email customer care</b>
+                    <small>nishanth@perklyn.in</small>
+                    <em>Usually replies within one business day</em>
+                  </span>
+                  <Icon name="chevron" size={18} />
+                </button>
+                <button
+                  className="appearance-option"
+                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                  aria-pressed={theme === "dark"}
+                >
+                  <i>
+                    <Icon
+                      name={theme === "dark" ? "spark" : "settings"}
+                      size={22}
+                    />
+                  </i>
+                  <span>
+                    <b>Dark mode</b>
+                    <small>{theme === "dark" ? "On" : "Off"}</small>
+                    <em>Light mode is the default appearance</em>
+                  </span>
+                  <span
+                    className={`settings-switch ${theme === "dark" ? "on" : ""}`}
+                  >
+                    <span />
+                  </span>
+                </button>
+                <button
+                  className="ai-support-option"
+                  onClick={() => setShowAiUpcoming(true)}
+                >
+                  <i>
+                    <Icon name="spark" size={22} />
+                  </i>
+                  <span>
+                    <b>AI customer service</b>
+                    <small>{showAiUpcoming ? "Upcoming" : "Coming soon"}</small>
+                    <em>Get instant help from Perklyn’s AI assistant</em>
+                  </span>
+                  <Icon name="chevron" size={18} />
+                </button>
+              </div>
+              {showAiUpcoming && (
+                <div className="ai-upcoming-message" role="status">
+                  <Icon name="spark" size={18} />
+                  <span>
+                    <b>Upcoming</b>
+                    AI customer service is currently in development.
+                  </span>
+                </div>
+              )}
             </div>
           </>
         )}

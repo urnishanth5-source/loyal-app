@@ -389,6 +389,8 @@ button {
 
 .settings-dialog {
   width: min(100%, 31rem);
+  max-height: min(90vh, 52rem);
+  overflow-y: auto;
   padding: 1.7rem;
   border-radius: 1.4rem;
   background: white;
@@ -459,6 +461,55 @@ button {
 
 .settings-switch.on > span {
   transform: translateX(1.2rem);
+}
+
+.ai-upcoming-message {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  margin-top: .8rem;
+  padding: .85rem 1rem;
+  border: 1px solid #e4d4f4;
+  border-radius: .9rem;
+  color: #6b4a78;
+  background: linear-gradient(135deg, #f8efff, #fff2f8);
+  font-size: .7rem;
+}
+
+.ai-upcoming-message svg {
+  flex: 0 0 auto;
+  color: #9a2bea;
+}
+
+.ai-upcoming-message b {
+  display: block;
+  color: #5a197f;
+  font-size: .76rem;
+}
+
+.business-settings-support {
+  margin-top: 1.35rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid #eadff1;
+}
+
+.business-settings-support > div:first-child {
+  display: grid;
+  gap: .2rem;
+}
+
+.business-settings-support > div:first-child > b {
+  color: #3b1765;
+  font-size: .84rem;
+}
+
+.business-settings-support > div:first-child > span {
+  color: #8c7a95;
+  font-size: .66rem;
+}
+
+.business-settings-support .support-options {
+  margin-top: .9rem;
 }
 
 .support-options > button.account-delete-option {
