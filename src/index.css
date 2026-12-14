@@ -687,6 +687,44 @@ button {
   font-weight: 800;
 }
 
+.beacon-notification-status {
+  display: flex;
+  align-items: flex-start;
+  gap: .8rem;
+  margin-top: 1.35rem;
+  padding: 1rem;
+  border: 1px solid #e6d8ee;
+  border-radius: 1rem;
+  background: #faf6fc;
+}
+
+.beacon-notification-status > i {
+  display: grid;
+  flex: 0 0 auto;
+  width: 3rem;
+  height: 3rem;
+  place-items: center;
+  border-radius: .85rem;
+  color: white;
+  background: linear-gradient(135deg, #7b23c7, #4d7ee8);
+}
+
+.beacon-notification-status > div {
+  display: grid;
+  gap: .25rem;
+}
+
+.beacon-notification-status b {
+  color: #3b1765;
+  font-size: .82rem;
+}
+
+.beacon-notification-status span {
+  color: #83728d;
+  font-size: .7rem;
+  line-height: 1.55;
+}
+
 @media (max-width: 760px) {
   .delete-account-shell {
     grid-template-columns: 1fr;

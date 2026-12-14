@@ -356,6 +356,11 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
         <path d="M10 21h4" />
       </>
     ),
+    bluetooth: (
+      <>
+        <path d="m7 7 10 10-5 4V3l5 4L7 17" />
+      </>
+    ),
     building: (
       <>
         <rect x="4" y="3" width="16" height="18" rx="2" />
@@ -4578,6 +4583,7 @@ function BusinessDashboard({
   const [showSettings, setShowSettings] = useState(false)
   const [showVerify, setShowVerify] = useState(false)
   const [showBroadcast, setShowBroadcast] = useState(false)
+  const [showBeaconNotification, setShowBeaconNotification] = useState(false)
   const [showNfc, setShowNfc] = useState(false)
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
@@ -5188,6 +5194,18 @@ function BusinessDashboard({
                   >
                     <Icon name="bell" size={18} />
                     Send notification
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      openSubscribedFeature("broadcast", () =>
+                        setShowBeaconNotification(true),
+                      )
+                    }
+                  >
+                    <Icon name="bluetooth" size={18} />
+                    Bluetooth beacon notification
                   </button>
                   <button
                     type="button"
@@ -6033,6 +6051,68 @@ function BusinessDashboard({
           </section>
         </div>
       )}
+      {showBeaconNotification && (
+        <div
+          className="modal-backdrop card-editor-backdrop"
+          onMouseDown={() => setShowBeaconNotification(false)}
+        >
+          <section
+            className="settings-dialog beacon-notification-dialog"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="page-kicker">Proximity engagement</div>
+                <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
+                  Bluetooth beacon notification
+                </div>
+                <p className="mt-2 text-sm text-[#84768c]">
+                  Notify opted-in customers when they enter the range of a
+                  registered Bluetooth beacon.
+                </p>
+              </div>
+              <button
+                className="icon-button"
+                onClick={() => setShowBeaconNotification(false)}
+                aria-label="Close Bluetooth beacon notification"
+              >
+                ×
+              </button>
+            </div>
+            <div className="beacon-notification-status">
+              <i>
+                <Icon name="bluetooth" size={24} />
+              </i>
+              <div>
+                <b>Beacon setup required</b>
+                <span>
+                  Register and configure your physical beacon with Perklyn
+                  before proximity notifications can be activated.
+                </span>
+              </div>
+            </div>
+            <div className="support-options">
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.href =
+                    "mailto:nishanth@perklyn.in?subject=Perklyn%20Bluetooth%20beacon%20setup"
+                }}
+              >
+                <i>
+                  <Icon name="card" size={22} />
+                </i>
+                <span>
+                  <b>Request beacon setup</b>
+                  <small>nishanth@perklyn.in</small>
+                  <em>Include your business name and business ID</em>
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       {showSettings && (
         <BusinessSubscriptionDialog
           merchant={merchant}
@@ -6280,6 +6360,15 @@ function BusinessDashboard({
             icon: "bell",
             onClick: () =>
               openSubscribedFeature("broadcast", openBroadcast),
+          },
+          {
+            label: "Bluetooth beacon notification",
+            description: "Set up proximity notifications for nearby customers",
+            icon: "bluetooth",
+            onClick: () =>
+              openSubscribedFeature("broadcast", () =>
+                setShowBeaconNotification(true),
+              ),
           },
           {
             label: "Edit loyalty card",
