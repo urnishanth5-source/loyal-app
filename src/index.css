@@ -12954,3 +12954,132 @@ html[data-portal-theme="business"] body :is(
 ) {
   color: var(--biz-ink) !important;
 }
+
+/* Connect+ light surface */
+.connect-plus-backdrop {
+  background: rgb(248 243 255 / 88%);
+}
+
+.connect-plus-workspace {
+  color: #43205f;
+  border-color: #eadff2;
+  background:
+    radial-gradient(circle at 88% 8%, rgb(255 79 163 / 9%), transparent 26rem),
+    radial-gradient(circle at 8% 88%, rgb(123 35 199 / 8%), transparent 28rem),
+    #fff;
+  box-shadow: 0 2rem 6rem rgb(54 20 79 / 20%);
+}
+
+.connect-plus-header h2,
+.connect-platform-status b,
+.connect-plus-steps > b,
+.connect-plus-install > b {
+  color: #35134f;
+}
+
+.connect-plus-header p,
+.connect-platform-status p,
+.connect-plus-install p,
+.connect-plus-preview > p,
+.connect-plus-steps ol {
+  color: #786584;
+}
+
+.connect-plus-header > button {
+  color: #54216f;
+  border-color: #eadff2;
+  background: #faf6fd;
+}
+
+.connect-plus-info,
+.connect-plus-preview,
+.connect-plus-steps,
+.connect-plus-install {
+  border-color: #eadff2;
+  background: #fcf9fe;
+}
+
+.connect-platform-status {
+  background: white;
+}
+
+.connect-platform-status.ready {
+  border-color: #bfe7d1;
+  background: #f2fbf6;
+}
+
+.connect-platform-status.blocked {
+  border-color: #f0cad5;
+  background: #fff6f8;
+}
+
+.connect-plus-install code {
+  color: #6b278f;
+  border-color: #e4d4ee;
+  background: #f6effa;
+}
+
+.connect-plus-preview {
+  background:
+    linear-gradient(rgb(82 34 112 / 5%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(82 34 112 / 5%) 1px, transparent 1px),
+    #fff;
+  background-size: 24px 24px;
+}
+
+.connect-island {
+  color: #3d1859;
+  border-color: #e6d8ef;
+  background:
+    radial-gradient(circle at 90% 0, rgb(255 79 163 / 10%), transparent 14rem),
+    rgb(255 255 255 / 98%);
+  box-shadow: 0 1.4rem 4rem rgb(62 23 91 / 18%), inset 0 1px 0 white;
+}
+
+.connect-island-head small,
+.connect-island-action small,
+.connect-issue-options small,
+.connect-customer-results small {
+  color: #8c7897;
+}
+
+.connect-island-head button {
+  color: #6f338d;
+  background: #f4ecf8;
+}
+
+.connect-island-action,
+.connect-issue-options button,
+.connect-customer-results button,
+.connect-hardware-card {
+  color: #3d1859;
+  border-color: #eadff2;
+  background: #fbf7fd;
+}
+
+.connect-island-action > span {
+  color: #7b23c7;
+  background: #f0e1f8;
+}
+
+.connect-island-form label,
+.connect-hardware-card p {
+  color: #756181;
+}
+
+.connect-island-form input {
+  color: #3d1859;
+  border-color: #e1d4e9;
+  background: white;
+}
+
+.connect-customer-results button.selected {
+  border-color: #ae61d4;
+  background: #f3e8fa;
+}
+
+.connect-island-message {
+  color: #246947;
+  border-color: #bfe7d1;
+  background: #effaf4;
+}
