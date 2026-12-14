@@ -12604,6 +12604,11 @@ html[data-connect-plus="true"] #root {
   border-radius: 999px;
 }
 
+.connect-island.collapsed .connect-island-head {
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
 .connect-island.desktop {
   -webkit-app-region: no-drag;
 }

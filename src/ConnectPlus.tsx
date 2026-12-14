@@ -70,10 +70,6 @@ function ConnectIsland({
     window.perklynDesktop?.setExpanded(expanded)
   }, [expanded])
 
-  const open = () => setExpanded(true)
-  const collapse = () => {
-    if (desktopMode && view === "home" && !busy) setExpanded(false)
-  }
   const goHome = () => {
     setView("home")
     setMessage("")
@@ -143,10 +139,24 @@ function ConnectIsland({
       className={`connect-island ${expanded ? "expanded" : "collapsed"} ${
         desktopMode ? "desktop" : "preview"
       }`}
-      onMouseEnter={open}
-      onMouseLeave={collapse}
     >
-      <header className="connect-island-head">
+      <header
+        className="connect-island-head"
+        onClick={() => {
+          if (!expanded) setExpanded(true)
+        }}
+        role={!expanded ? "button" : undefined}
+        tabIndex={!expanded ? 0 : undefined}
+        onKeyDown={(event) => {
+          if (
+            !expanded &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            event.preventDefault()
+            setExpanded(true)
+          }
+        }}
+      >
         <span className="connect-island-logo">P</span>
         <span>
           <b>Perklyn</b>
