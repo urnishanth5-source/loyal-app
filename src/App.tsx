@@ -3167,6 +3167,15 @@ function NfcManager({
     )
   }, [businessId])
   useEffect(() => {
+    const refreshCard = () => loadCard().catch(() => undefined)
+    const timer = window.setInterval(refreshCard, 3000)
+    window.addEventListener("focus", refreshCard)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refreshCard)
+    }
+  }, [businessId])
+  useEffect(() => {
     if (!card) return
     const timer = window.setInterval(() => {
       setClock((value) => value + 1)
@@ -3750,6 +3759,15 @@ function RfidWorkspace({
         error instanceof Error ? error.message : "Unable to load RFID cards.",
       ),
     )
+  }, [business.id])
+  useEffect(() => {
+    const refreshCards = () => loadCards().catch(() => undefined)
+    const timer = window.setInterval(refreshCards, 2500)
+    window.addEventListener("focus", refreshCards)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refreshCards)
+    }
   }, [business.id])
 
   const processIdentifier = async (identifier: string) => {
@@ -4702,7 +4720,6 @@ function BusinessDashboard({
   activities,
   setActivities,
   profile,
-  onCustomerAdded,
   onCustomerChanged,
 }: {
   onLogout: () => void
@@ -4715,7 +4732,6 @@ function BusinessDashboard({
   activities: Activity[]
   setActivities: React.Dispatch<React.SetStateAction<Activity[]>>
   profile?: Profile
-  onCustomerAdded: (customer: Customer, businessId: number) => void
   onCustomerChanged: (customer: Customer, businessId: number) => void
 }) {
   const safeProfile: Profile =
@@ -4766,6 +4782,7 @@ function BusinessDashboard({
   const [rewardDescription, setRewardDescription] = useState("")
   const [newName, setNewName] = useState("")
   const [newPhone, setNewPhone] = useState("")
+  const [addCustomerError, setAddCustomerError] = useState("")
   const merchant = businesses[0]
   const [cardName, setCardName] = useState(merchant.name)
   const [cardColor, setCardColor] = useState(merchant.color)
@@ -5072,23 +5089,36 @@ function BusinessDashboard({
     }
   }
   const createCustomer = async (name: string, phone: string) => {
-    const customer = {
-      id: Date.now(),
-      name,
-      phone,
-      points: 0,
-      reward: "Welcome reward",
-      joined: "Just now",
-    }
-    setCustomers((items) => [customer, ...items])
-    onCustomerAdded(customer, merchant.id)
+    const result = await apiRequest<{ customer: Customer }>(
+      "/business/customers",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          businessId: merchant.id,
+          name,
+          phone,
+        }),
+      },
+    )
+    setCustomers((items) =>
+      items.some((item) => item.id === result.customer.id)
+        ? items
+        : [result.customer, ...items],
+    )
   }
-  const addCustomer = (event: FormEvent) => {
+  const addCustomer = async (event: FormEvent) => {
     event.preventDefault()
-    void createCustomer(newName, newPhone)
-    setNewName("")
-    setNewPhone("")
-    setShowAdd(false)
+    setAddCustomerError("")
+    try {
+      await createCustomer(newName, newPhone)
+      setNewName("")
+      setNewPhone("")
+      setShowAdd(false)
+    } catch (error) {
+      setAddCustomerError(
+        error instanceof Error ? error.message : "Unable to add customer.",
+      )
+    }
   }
   const openCardEditor = () => {
     setCardName(merchant.name)
@@ -5803,6 +5833,11 @@ function BusinessDashboard({
               Add to Perklyn
               <Icon name="arrow" size={18} />
             </Button>
+            {addCustomerError && (
+              <div className="field-error-message" role="alert">
+                {addCustomerError}
+              </div>
+            )}
           </form>
         </div>
       )}
@@ -7732,7 +7767,7 @@ function PerklynApp() {
       }
     }
     const onFocus = () => syncBusinessActivity()
-    const timer = window.setInterval(syncBusinessActivity, 5000)
+    const timer = window.setInterval(syncBusinessActivity, 2000)
     window.addEventListener("focus", onFocus)
     syncBusinessActivity()
     return () => {
@@ -7876,7 +7911,6 @@ function PerklynApp() {
         activities={activities}
         setActivities={setActivities}
         profile={profile}
-        onCustomerAdded={registerPendingCustomer}
         onCustomerChanged={registerPendingCustomer}
         onLogout={logout}
         onNotifications={() => {

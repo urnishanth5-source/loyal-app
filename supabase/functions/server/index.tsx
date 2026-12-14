@@ -3210,6 +3210,78 @@ app.put(`${prefix}/state`, async (c) => {
   return c.json({ saved: true })
 })
 
+app.post(`${prefix}/business/customers`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const profile = await kv.get(`profile:${user.id}`)
+  if (profile?.role !== "business")
+    return c.json({ error: "Only businesses can add customers." }, 403)
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  const name = cleanText(body.name, 120)
+  const phone = String(body.phone ?? "").trim()
+  const normalizedPhone = normalizePhone(phone)
+  if (!name) return c.json({ error: "Customer name is required." }, 400)
+  if (normalizedPhone.length < 7 || normalizedPhone.length > 15)
+    return c.json({ error: "Enter a valid customer phone number." }, 400)
+  const business = await ownedBusiness(
+    businessId,
+    user.id,
+    "loyalty",
+  )
+  if (!business) return c.json({ error: "You do not own this business." }, 403)
+  const state = (await kv.get(`state:${user.id}`)) ?? {}
+  const customers = Array.isArray(state.customers) ? state.customers : []
+  const existing = customers.find(
+    (customer: any) => normalizePhone(customer.phone) === normalizedPhone,
+  )
+  if (existing)
+    return c.json(
+      { error: "A customer with this phone number already exists." },
+      409,
+    )
+  const customer = {
+    id: Date.now(),
+    name,
+    phone,
+    points: 0,
+    reward: "Welcome reward",
+    joined: "Just now",
+  }
+  const membershipKey = `pending:${normalizedPhone}:${businessId}`
+  const existingMembership = await kv.get(membershipKey)
+  if (existingMembership && existingMembership.ownerId !== user.id)
+    return c.json(
+      {
+        error: "This customer is already connected to another business owner.",
+      },
+      409,
+    )
+  const updatedAt = new Date().toISOString()
+  await Promise.all([
+    kv.set(`state:${user.id}`, {
+      ...state,
+      customers: [customer, ...customers],
+    }),
+    kv.set(membershipKey, {
+      business,
+      ownerId: user.id,
+      customerName: customer.name,
+      phone: customer.phone,
+      points: existingMembership?.points ?? 0,
+      reward: customer.reward,
+      updatedAt,
+    }),
+  ])
+  const customerLogin = await resolveCustomerUser(customer.phone)
+  await indexBusinessMember(
+    businessId,
+    { phone: customer.phone, name: customer.name },
+    customerLogin?.userId,
+  )
+  return c.json({ customer }, 201)
+})
+
 app.post(`${prefix}/pending-membership`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
