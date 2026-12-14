@@ -216,10 +216,20 @@ type Activity = {
   customerName: string
   phone: string
   type: "issued" | "claimed" | "adjusted" | "nfc_issued"
-  source?: "manual" | "nfc" | "billing"
+  source?: "manual" | "nfc" | "rfid" | "billing"
   points: number
   description: string
   occurredAt: string
+}
+
+const formatActivityTime = (value: string) => {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? value
+    : new Intl.DateTimeFormat("en-IN", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date)
 }
 
 const cardColors = [
@@ -4774,6 +4784,7 @@ function BusinessDashboard({
     detail?: string
   } | null>(null)
   const [pointError, setPointError] = useState("")
+  const [pointMessage, setPointMessage] = useState("")
   const [pointUpdating, setPointUpdating] = useState(false)
   const [qrImage, setQrImage] = useState("")
   const [editingRewardId, setEditingRewardId] = useState<number | null>(null)
@@ -4952,47 +4963,46 @@ function BusinessDashboard({
   }, [merchant.id, selectedId])
 
   const updatePoints = async (amount: number) => {
-    if (!selectedId || !selected) return
+    if (!selectedId || !selected) return false
     setPointError("")
+    setPointMessage("")
     setPointUpdating(true)
     try {
-      const result = await apiRequest<{ balance: number }>("/adjust-points", {
+      const result = await apiRequest<{
+        balance: number
+        customer: Customer
+        transaction: Activity
+      }>("/adjust-points", {
         method: "POST",
         body: JSON.stringify({
           businessId: merchant.id,
+          customerId: selected.id,
           phone: selected.phone,
           customerName: selected.name,
           customerReward: selected.reward,
           delta: amount,
         }),
       })
-      const updated = { ...selected, points: result.balance }
+      const updated = { ...selected, ...result.customer, points: result.balance }
       setCustomers((items) =>
         items.map((item) => (item.id === selectedId ? updated : item)),
       )
-      setActivities((items) => [
-        {
-          id: Date.now() + Math.random(),
-          businessId: merchant.id,
-          customerName: selected.name,
-          phone: selected.phone,
-          type: amount > 0 ? "issued" : "adjusted",
-          points: Math.abs(amount),
-          description:
-            amount > 0
-              ? "Points issued by business"
-              : "Manual point adjustment",
-          occurredAt: new Intl.DateTimeFormat("en", {
-            dateStyle: "medium",
-            timeStyle: "short",
-          }).format(new Date()),
-        },
-        ...items,
-      ])
+      setActivities((items) =>
+        items.some((item) => item.id === result.transaction.id)
+          ? items
+          : [result.transaction, ...items],
+      )
+      setPointMessage(
+        `${Math.abs(amount).toLocaleString()} points ${
+          amount > 0 ? "added" : "reduced"
+        }. New balance: ${result.balance.toLocaleString()}.`,
+      )
+      return true
     } catch (error) {
       setPointError(
         error instanceof Error ? error.message : "Unable to update points.",
       )
+      return false
     } finally {
       setPointUpdating(false)
     }
@@ -5000,10 +5010,15 @@ function BusinessDashboard({
   const issueConnectPoints = async (customerId: number, amount: number) => {
     const customer = customers.find((item) => item.id === customerId)
     if (!customer) throw new Error("Choose a valid customer.")
-    const result = await apiRequest<{ balance: number }>("/adjust-points", {
+    const result = await apiRequest<{
+      balance: number
+      customer: Customer
+      transaction: Activity
+    }>("/adjust-points", {
       method: "POST",
       body: JSON.stringify({
         businessId: merchant.id,
+        customerId: customer.id,
         phone: customer.phone,
         customerName: customer.name,
         customerReward: customer.reward,
@@ -5012,25 +5027,16 @@ function BusinessDashboard({
     })
     setCustomers((items) =>
       items.map((item) =>
-        item.id === customerId ? { ...item, points: result.balance } : item,
+        item.id === customerId
+          ? { ...item, ...result.customer, points: result.balance }
+          : item,
       ),
     )
-    setActivities((items) => [
-      {
-        id: Date.now() + Math.random(),
-        businessId: merchant.id,
-        customerName: customer.name,
-        phone: customer.phone,
-        type: "issued",
-        points: amount,
-        description: "Points issued from Connect+",
-        occurredAt: new Intl.DateTimeFormat("en", {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(new Date()),
-      },
-      ...items,
-    ])
+    setActivities((items) =>
+      items.some((item) => item.id === result.transaction.id)
+        ? items
+        : [result.transaction, ...items],
+    )
   }
   const issueConnectNfcPoints = async (amount: number, reason: string) => {
     await apiRequest("/nfc/issues", {
@@ -5046,7 +5052,7 @@ function BusinessDashboard({
     )
     onCustomerChanged(updated, merchant.id)
   }
-  const applyCustomPoints = (direction: "add" | "reduce") => {
+  const applyCustomPoints = async (direction: "add" | "reduce") => {
     const amount = Math.floor(Number(customPoints))
     setPointError("")
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -5059,8 +5065,8 @@ function BusinessDashboard({
       )
       return
     }
-    updatePoints(direction === "add" ? amount : -amount)
-    setCustomPoints("")
+    const saved = await updatePoints(direction === "add" ? amount : -amount)
+    if (saved) setCustomPoints("")
   }
   const verifyClaim = async (event: FormEvent) => {
     event.preventDefault()
@@ -5706,6 +5712,11 @@ function BusinessDashboard({
                   {pointError}
                 </span>
               )}
+              {pointMessage && (
+                <span className="field-success-message" role="status">
+                  {pointMessage}
+                </span>
+              )}
             </div>
             <label className="field-label mt-7">
               Issued reward
@@ -5768,7 +5779,7 @@ function BusinessDashboard({
                                 ? "Points claimed"
                                 : "Adjustment"}
                         </em>
-                        {item.occurredAt}
+                        {formatActivityTime(item.occurredAt)}
                       </small>
                     </div>
                     <span className={item.type}>
@@ -6149,7 +6160,7 @@ function BusinessDashboard({
                     </div>
                     <div className="history-description">
                       <b>{item.description}</b>
-                      <small>{item.occurredAt}</small>
+                      <small>{formatActivityTime(item.occurredAt)}</small>
                     </div>
                     <span className={item.type}>
                       {item.type === "issued" || item.type === "nfc_issued"

@@ -3339,6 +3339,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   const {
     businessId,
     phone,
+    customerId,
     customerName = "",
     customerReward = "",
     delta,
@@ -3408,6 +3409,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
     customerName: membership.customerName,
     phone: membership.phone,
     type: amount > 0 ? "issued" : "adjusted",
+    source: "manual",
     points: Math.abs(amount),
     delta: amount,
     description:
@@ -3418,11 +3420,26 @@ app.post(`${prefix}/adjust-points`, async (c) => {
     `audit:${numericBusinessId}:${Date.now()}:${transaction.id}`,
     transaction,
   )
-  ownerState.customers = (ownerState.customers ?? []).map((customer: any) =>
-    normalizePhone(customer.phone) === normalizedPhone
-      ? { ...customer, points: balance }
-      : customer,
-  )
+  const updatedCustomer = storedCustomer
+    ? { ...storedCustomer, points: balance }
+    : {
+        id:
+          Number.isSafeInteger(Number(customerId)) && Number(customerId) > 0
+            ? Number(customerId)
+            : Date.now(),
+        name: membership.customerName,
+        phone: membership.phone,
+        points: balance,
+        reward: membership.reward,
+        joined: "Recently",
+      }
+  ownerState.customers = storedCustomer
+    ? (ownerState.customers ?? []).map((customer: any) =>
+        normalizePhone(customer.phone) === normalizedPhone
+          ? updatedCustomer
+          : customer,
+      )
+    : [updatedCustomer, ...(ownerState.customers ?? [])]
   ownerState.activities = [transaction, ...(ownerState.activities ?? [])]
   await kv.set(`state:${user.id}`, ownerState)
   if (customerLogin) {
@@ -3443,7 +3460,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       }),
     )
   }
-  return c.json({ balance, transaction })
+  return c.json({ balance, transaction, customer: updatedCustomer })
 })
 
 app.get(`${prefix}/pending-memberships`, async (c) => {
@@ -6565,6 +6582,7 @@ app.post(`${prefix}/rfid/transactions/add`, async (c) => {
         .trim()
         .slice(0, 180) || "Points added by RFID card",
     cardId: card.id,
+    occurredAt: new Date().toISOString(),
   }
   const result = await nfcRpc("perklyn_rfid_points_transaction", {
     p_membership_key: `pending:${normalizePhone(card.phone)}:${businessId}`,
@@ -6651,6 +6669,7 @@ app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
     rewardTitle: reward.title,
     description: `RFID reward redeemed: ${reward.title}`,
     cardId: card.id,
+    occurredAt: new Date().toISOString(),
   }
   const result = await nfcRpc("perklyn_rfid_points_transaction", {
     p_membership_key: `pending:${normalizePhone(card.phone)}:${businessId}`,

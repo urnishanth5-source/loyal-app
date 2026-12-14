@@ -1011,6 +1011,15 @@ button {
   font-weight: 700;
 }
 
+.field-success-message {
+  display: block;
+  margin-top: .45rem;
+  color: #28734d;
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
 .phone-field {
   display: grid;
   grid-template-columns: minmax(7.4rem, .8fr) auto minmax(7rem, 1fr);
