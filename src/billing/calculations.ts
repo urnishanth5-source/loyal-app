@@ -29,27 +29,37 @@ export function calculateBillingTotals(
       line.unitPricePaise >= 0,
   )
   const bases = lines.map((line) => {
+    const sign = line.lineType === "return" ? -1 : 1
     const grossBeforeDiscountPaise = clampMoney(
       line.unitPricePaise * line.quantity,
     )
-    const lineDiscountPaise = Math.min(
-      clampMoney(line.lineDiscountPaise),
-      grossBeforeDiscountPaise,
-    )
+    const lineDiscountPaise =
+      sign < 0
+        ? 0
+        : Math.min(
+            clampMoney(line.lineDiscountPaise),
+            grossBeforeDiscountPaise,
+          )
     return {
+      sign,
       grossBeforeDiscountPaise,
       lineDiscountPaise,
       netPaise: grossBeforeDiscountPaise - lineDiscountPaise,
     }
   })
-  const netTotal = bases.reduce((sum, line) => sum + line.netPaise, 0)
+  const purchaseNetTotal = bases.reduce(
+    (sum, line) => sum + (line.sign > 0 ? line.netPaise : 0),
+    0,
+  )
   const appliedCartDiscount = Math.min(
     clampMoney(cartDiscountPaise),
-    netTotal,
+    purchaseNetTotal,
   )
   const allocations = bases.map((line) =>
-    netTotal
-      ? Math.floor((appliedCartDiscount * line.netPaise) / netTotal)
+    line.sign > 0 && purchaseNetTotal
+      ? Math.floor(
+          (appliedCartDiscount * line.netPaise) / purchaseNetTotal,
+        )
       : 0,
   )
   let remainder =
@@ -57,8 +67,8 @@ export function calculateBillingTotals(
   const allocationOrder = bases
     .map((line, index) => ({
       index,
-      fraction: netTotal
-        ? (appliedCartDiscount * line.netPaise) % netTotal
+      fraction: line.sign > 0 && purchaseNetTotal
+        ? (appliedCartDiscount * line.netPaise) % purchaseNetTotal
         : 0,
     }))
     .sort((a, b) => b.fraction - a.fraction || a.index - b.index)
@@ -91,30 +101,46 @@ export function calculateBillingTotals(
       taxPaise = Math.round((taxablePaise * line.gstRateBps) / 10000)
     }
     const taxes = splitTax(taxPaise, interstate)
+    const sign = base.sign
     return {
       ...line,
+      lineType: line.lineType === "return" ? "return" : "purchase",
       lineNumber: index + 1,
-      lineDiscountPaise: base.lineDiscountPaise,
-      grossBeforeDiscountPaise: base.grossBeforeDiscountPaise,
-      allocatedCartDiscountPaise,
-      taxablePaise,
-      ...taxes,
+      lineDiscountPaise: base.lineDiscountPaise * sign,
+      grossBeforeDiscountPaise: base.grossBeforeDiscountPaise * sign,
+      allocatedCartDiscountPaise: allocatedCartDiscountPaise * sign,
+      taxablePaise: taxablePaise * sign,
+      cgstPaise: taxes.cgstPaise * sign,
+      sgstPaise: taxes.sgstPaise * sign,
+      igstPaise: taxes.igstPaise * sign,
       totalPaise:
-        taxablePaise +
-        taxes.cgstPaise +
-        taxes.sgstPaise +
-        taxes.igstPaise,
+        (taxablePaise +
+          taxes.cgstPaise +
+          taxes.sgstPaise +
+          taxes.igstPaise) *
+        sign,
     }
   })
 
   return {
     lines: calculatedLines,
     subtotalPaise: bases.reduce(
-      (sum, line) => sum + line.grossBeforeDiscountPaise,
+      (sum, line) => sum + line.grossBeforeDiscountPaise * line.sign,
+      0,
+    ),
+    purchaseSubtotalPaise: bases.reduce(
+      (sum, line) =>
+        sum + (line.sign > 0 ? line.grossBeforeDiscountPaise : 0),
+      0,
+    ),
+    returnSubtotalPaise: bases.reduce(
+      (sum, line) =>
+        sum + (line.sign < 0 ? line.grossBeforeDiscountPaise : 0),
       0,
     ),
     lineDiscountPaise: bases.reduce(
-      (sum, line) => sum + line.lineDiscountPaise,
+      (sum, line) =>
+        sum + (line.sign > 0 ? line.lineDiscountPaise : 0),
       0,
     ),
     cartDiscountPaise: appliedCartDiscount,

@@ -85,7 +85,7 @@ export function buildThermalReceiptHtml(
   const itemRows = data.totals.lines
     .map(
       (line) => `<section class="item">
-        <div class="item-name">${escapeHtml(line.name)}</div>
+        <div class="item-name">${line.lineType === "return" ? "RETURN · " : ""}${escapeHtml(line.name)}</div>
         <div class="item-detail">
           <span>HSN ${escapeHtml(line.hsnSac)} · GST ${escapeHtml(line.gstRateBps / 100)}%</span>
           <span>${escapeHtml(formatQuantity(line.quantity))} ${escapeHtml(line.unit)} × ${escapeHtml(formatInr(line.unitPricePaise))}</span>
@@ -95,7 +95,10 @@ export function buildThermalReceiptHtml(
     )
     .join("")
   const totalRows = [
-    moneyRow("Total MRP (before discount)", data.totals.subtotalPaise),
+    moneyRow("Normal purchase MRP", data.totals.purchaseSubtotalPaise),
+    data.totals.returnSubtotalPaise
+      ? moneyRow("Return amount", -data.totals.returnSubtotalPaise)
+      : "",
     data.totals.lineDiscountPaise
       ? moneyRow("Item discount", -data.totals.lineDiscountPaise)
       : "",
@@ -106,7 +109,7 @@ export function buildThermalReceiptHtml(
     data.totals.cgstPaise ? moneyRow("CGST", data.totals.cgstPaise) : "",
     data.totals.sgstPaise ? moneyRow("SGST", data.totals.sgstPaise) : "",
     data.totals.igstPaise ? moneyRow("IGST", data.totals.igstPaise) : "",
-    moneyRow("Grand total", data.totals.totalPaise, "grand-total"),
+    moneyRow("Net total", data.totals.totalPaise, "grand-total"),
   ].join("")
   const paymentRows = data.payments
     .map(
@@ -258,7 +261,7 @@ export function buildThermalReceiptHtml(
   ${refundSection}
   <div class="separator"></div>
   <section>
-    <div class="section-title">Payment</div>
+    <div class="section-title">${data.totals.totalPaise < 0 ? "Refund" : "Payment"}</div>
     <div class="payments">${paymentRows || '<div class="payment-row"><span>Not recorded</span></div>'}</div>
   </section>
   <footer>

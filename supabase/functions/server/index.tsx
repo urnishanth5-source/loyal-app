@@ -836,6 +836,8 @@ const calculateBillingQuote = (
   if (!Array.isArray(rawLines) || rawLines.length < 1 || rawLines.length > 100)
     throw new Error("Add between 1 and 100 bill items.")
   const bases = rawLines.map((raw, index) => {
+    const lineType = raw.lineType === "return" ? "return" : "purchase"
+    const sign = lineType === "return" ? -1 : 1
     const quantity = Number(raw.quantity)
     const unitPricePaise = normalizeMoney(raw.unitPricePaise)
     const gstRateBps = Number(raw.gstRateBps)
@@ -850,12 +852,17 @@ const calculateBillingQuote = (
     if (!validGstRates.has(gstRateBps))
       throw new Error(`Item ${index + 1} has an unsupported GST rate.`)
     const grossBeforeDiscountPaise = normalizeMoney(unitPricePaise * quantity)
-    const lineDiscountPaise = Math.min(
-      normalizeMoney(raw.lineDiscountPaise),
-      grossBeforeDiscountPaise,
-    )
+    const lineDiscountPaise =
+      lineType === "return"
+        ? 0
+        : Math.min(
+            normalizeMoney(raw.lineDiscountPaise),
+            grossBeforeDiscountPaise,
+          )
     return {
       raw,
+      lineType,
+      sign,
       quantity,
       unitPricePaise,
       gstRateBps,
@@ -864,17 +871,30 @@ const calculateBillingQuote = (
       netPaise: grossBeforeDiscountPaise - lineDiscountPaise,
     }
   })
-  const netTotal = bases.reduce((sum, item) => sum + item.netPaise, 0)
-  const cartDiscountPaise = Math.min(normalizeMoney(rawCartDiscount), netTotal)
+  const purchaseNetTotal = bases.reduce(
+    (sum, item) => sum + (item.sign > 0 ? item.netPaise : 0),
+    0,
+  )
+  const cartDiscountPaise = Math.min(
+    normalizeMoney(rawCartDiscount),
+    purchaseNetTotal,
+  )
   const allocations = bases.map((item) =>
-    netTotal ? Math.floor((cartDiscountPaise * item.netPaise) / netTotal) : 0,
+    item.sign > 0 && purchaseNetTotal
+      ? Math.floor(
+          (cartDiscountPaise * item.netPaise) / purchaseNetTotal,
+        )
+      : 0,
   )
   let remainder =
     cartDiscountPaise - allocations.reduce((sum, item) => sum + item, 0)
   bases
     .map((item, index) => ({
       index,
-      fraction: netTotal ? (cartDiscountPaise * item.netPaise) % netTotal : 0,
+      fraction:
+        item.sign > 0 && purchaseNetTotal
+          ? (cartDiscountPaise * item.netPaise) % purchaseNetTotal
+          : 0,
     }))
     .sort((a, b) => b.fraction - a.fraction || a.index - b.index)
     .forEach(({ index }) => {
@@ -901,6 +921,7 @@ const calculateBillingQuote = (
       catalogItemId: item.raw.catalogItemId
         ? String(item.raw.catalogItemId)
         : undefined,
+      lineType: item.lineType,
       lineNumber: index + 1,
       itemType: item.raw.itemType === "service" ? "service" : "product",
       name: String(item.raw.name).trim().slice(0, 160),
@@ -912,14 +933,15 @@ const calculateBillingQuote = (
       unitPricePaise: item.unitPricePaise,
       priceIncludesTax: includesTax,
       gstRateBps: item.gstRateBps,
-      grossBeforeDiscountPaise: item.grossBeforeDiscountPaise,
-      lineDiscountPaise: item.lineDiscountPaise,
-      allocatedCartDiscountPaise: allocations[index],
-      taxablePaise,
-      cgstPaise,
-      sgstPaise,
-      igstPaise,
-      totalPaise: taxablePaise + cgstPaise + sgstPaise + igstPaise,
+      grossBeforeDiscountPaise: item.grossBeforeDiscountPaise * item.sign,
+      lineDiscountPaise: item.lineDiscountPaise * item.sign,
+      allocatedCartDiscountPaise: allocations[index] * item.sign,
+      taxablePaise: taxablePaise * item.sign,
+      cgstPaise: cgstPaise * item.sign,
+      sgstPaise: sgstPaise * item.sign,
+      igstPaise: igstPaise * item.sign,
+      totalPaise:
+        (taxablePaise + cgstPaise + sgstPaise + igstPaise) * item.sign,
     }
   })
   const sum = (field: string) =>
@@ -927,6 +949,16 @@ const calculateBillingQuote = (
   return {
     lines,
     subtotalPaise: sum("grossBeforeDiscountPaise"),
+    purchaseSubtotalPaise: bases.reduce(
+      (total, item) =>
+        total + (item.sign > 0 ? item.grossBeforeDiscountPaise : 0),
+      0,
+    ),
+    returnSubtotalPaise: bases.reduce(
+      (total, item) =>
+        total + (item.sign < 0 ? item.grossBeforeDiscountPaise : 0),
+      0,
+    ),
     lineDiscountPaise: sum("lineDiscountPaise"),
     cartDiscountPaise,
     taxablePaise: sum("taxablePaise"),
@@ -4519,6 +4551,11 @@ const invoiceSummaryResponse = (row: any) => ({
   customerName: row.customer_name ?? undefined,
   customerPhone: row.customer_phone ?? undefined,
   totalPaise: Number(row.total_paise),
+  purchaseSubtotalPaise: Number(
+    row.purchase_subtotal_paise ?? row.subtotal_paise,
+  ),
+  returnSubtotalPaise: Number(row.return_subtotal_paise ?? 0),
+  transactionType: row.transaction_type === "return" ? "return" : "sale",
   pointsAwarded: Number(row.points_awarded),
   pointsReversed: Number(row.points_reversed),
   createdAt: row.created_at,
@@ -5034,21 +5071,29 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
         }))
       : []
     if (
-      payments.length < 1 ||
+      (quote.totalPaise !== 0 && payments.length < 1) ||
       payments.some(
         (payment: any) =>
           !validPaymentModes.has(payment.payment_mode) ||
           payment.amount_paise <= 0,
       )
     )
-      throw new Error("Add valid payment details.")
+      throw new Error(
+        quote.totalPaise < 0
+          ? "Add valid refund details."
+          : "Add valid payment details.",
+      )
     if (
       payments.reduce(
         (sum: number, payment: any) => sum + payment.amount_paise,
         0,
-      ) !== quote.totalPaise
+      ) !== Math.abs(quote.totalPaise)
     )
-      throw new Error("Payment amounts must exactly match the bill total.")
+      throw new Error(
+        quote.totalPaise < 0
+          ? "Refund amounts must exactly match the return total."
+          : "Payment amounts must exactly match the bill total.",
+      )
     const customerPhone = String(body.customer?.phone ?? "")
     let membership: any = null
     const membershipKey = customerPhone
@@ -5062,7 +5107,11 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
         )
     }
     const pointsAwarded = membership
-      ? Math.floor((quote.totalPaise * Number(settings.points_per_rupee)) / 100)
+      ? Math.floor(
+          (Math.max(0, quote.totalPaise) *
+            Number(settings.points_per_rupee)) /
+            100,
+        )
       : 0
     const invoiceId = crypto.randomUUID()
     const idempotencyKey = String(body.idempotencyKey || crypto.randomUUID())
@@ -5082,6 +5131,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
     const rpcItems = quote.lines.map((line: any) => ({
       id: crypto.randomUUID(),
       catalog_item_id: line.catalogItemId ?? "",
+      line_type: line.lineType,
       line_number: line.lineNumber,
       item_type: line.itemType,
       name: line.name,
@@ -5117,6 +5167,8 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
             body.placeOfSupplyCode || settings.state_code,
           ),
           subtotal_paise: quote.subtotalPaise,
+          purchase_subtotal_paise: quote.purchaseSubtotalPaise,
+          return_subtotal_paise: quote.returnSubtotalPaise,
           line_discount_paise: quote.lineDiscountPaise,
           cart_discount_paise: quote.cartDiscountPaise,
           taxable_paise: quote.taxablePaise,
@@ -5124,6 +5176,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
           sgst_paise: quote.sgstPaise,
           igst_paise: quote.igstPaise,
           total_paise: quote.totalPaise,
+          transaction_type: quote.totalPaise < 0 ? "return" : "sale",
           points_per_rupee_snapshot: Number(settings.points_per_rupee),
           points_awarded: pointsAwarded,
           seller_snapshot: billingSettingsResponse(settings),
@@ -5207,6 +5260,7 @@ app.get(`${prefix}/billing/insights/customers`, async (c) => {
       "id, customer_name, customer_phone, total_paise, points_awarded, status",
     )
     .eq("business_id", businessId)
+    .neq("transaction_type", "return")
     .neq("status", "refunded")
     .not("customer_phone", "is", null)
     .order("created_at", { ascending: false })
@@ -5224,6 +5278,7 @@ app.get(`${prefix}/billing/insights/customers`, async (c) => {
       .select("invoice_id, quantity, item_type")
       .in("invoice_id", invoiceIds.slice(index, index + 100))
       .eq("item_type", "product")
+      .eq("line_type", "purchase")
     if (error) throw error
     for (const item of items ?? [])
       productQuantity.set(
@@ -5283,6 +5338,7 @@ app.get(`${prefix}/billing/reports/sold`, async (c) => {
     .from("billing_invoices")
     .select("id")
     .eq("business_id", businessId)
+    .neq("transaction_type", "return")
     .order("created_at", { ascending: false })
     .limit(1000)
   if (fromDate)
@@ -5303,6 +5359,7 @@ app.get(`${prefix}/billing/reports/sold`, async (c) => {
       )
       .in("invoice_id", invoiceIds.slice(index, index + 100))
       .eq("item_type", "product")
+      .eq("line_type", "purchase")
       .not("catalog_item_id", "is", null)
     if (error) throw error
     soldLines.push(...(data ?? []))
@@ -5418,6 +5475,16 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
   if (invoiceResult.error || !invoiceResult.data)
     return c.json({ error: "Invoice not found." }, 404)
   if (itemsResult.error) throw itemsResult.error
+  if (
+    invoiceResult.data.transaction_type === "return" ||
+    (itemsResult.data ?? []).some(
+      (item: any) => item.line_type === "return",
+    )
+  )
+    return c.json(
+      { error: "Return bills cannot be edited after finalization." },
+      409,
+    )
   try {
     const requested = Array.isArray(body.lines) ? body.lines : []
     if (requested.length === 0)
@@ -5588,6 +5655,14 @@ app.post(`${prefix}/billing/invoices/:id/credit-notes`, async (c) => {
     .from("billing_invoice_items")
     .select("*")
     .eq("invoice_id", invoice.id)
+  if (
+    invoice.transaction_type === "return" ||
+    (invoiceItems ?? []).some((item: any) => item.line_type === "return")
+  )
+    return c.json(
+      { error: "Mixed return bills cannot use the credit-note flow." },
+      409,
+    )
   const requested = Array.isArray(body.items) ? body.items : []
   if (!requested.length)
     return c.json({ error: "Select at least one item to refund." }, 400)

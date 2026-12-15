@@ -328,6 +328,7 @@ const historicalInvoiceTotals = (sale: any): BillingTotals => ({
     id: item.id,
     lineNumber: index + 1,
     catalogItemId: item.catalog_item_id,
+    lineType: item.line_type === "return" ? "return" : "purchase",
     itemType: item.item_type,
     name: item.name,
     hsnSac: item.hsn_sac,
@@ -346,6 +347,10 @@ const historicalInvoiceTotals = (sale: any): BillingTotals => ({
     totalPaise: Number(item.total_paise),
   })),
   subtotalPaise: Number(sale.invoice.subtotal_paise),
+  purchaseSubtotalPaise: Number(
+    sale.invoice.purchase_subtotal_paise ?? sale.invoice.subtotal_paise,
+  ),
+  returnSubtotalPaise: Number(sale.invoice.return_subtotal_paise ?? 0),
   lineDiscountPaise: Number(sale.invoice.line_discount_paise),
   cartDiscountPaise: Number(sale.invoice.cart_discount_paise),
   taxablePaise: Number(sale.invoice.taxable_paise),
@@ -366,6 +371,7 @@ const historicalInvoicePayments = (sale: any): BillingPayment[] =>
 const invoiceItemToCartLine = (item: any): CartLine => ({
   id: item.id,
   catalogItemId: item.catalog_item_id ?? undefined,
+  lineType: item.line_type === "return" ? "return" : "purchase",
   itemType: item.item_type === "service" ? "service" : "product",
   name: item.name,
   hsnSac: item.hsn_sac,
@@ -395,9 +401,13 @@ const automaticDiscountPaise = (
   return 0
 }
 
-const toCartLine = (item: CatalogItem): CartLine => {
+const toCartLine = (
+  item: CatalogItem,
+  lineType: CartLine["lineType"] = "purchase",
+): CartLine => {
   const line: CartLine = {
     id: crypto.randomUUID(),
+    lineType,
     catalogItemId: item.id,
     itemType: item.itemType,
     name: item.name,
@@ -409,10 +419,14 @@ const toCartLine = (item: CatalogItem): CartLine => {
     priceIncludesTax: item.priceIncludesTax,
     lineDiscountPaise: 0,
     automaticDiscountType:
-      item.discountType === "none" ? undefined : item.discountType,
-    automaticDiscountValue: item.discountValue,
+      lineType === "return" || item.discountType === "none"
+        ? undefined
+        : item.discountType,
+    automaticDiscountValue:
+      lineType === "return" ? undefined : item.discountValue,
   }
-  line.lineDiscountPaise = automaticDiscountPaise(line, line.quantity)
+  line.lineDiscountPaise =
+    lineType === "return" ? 0 : automaticDiscountPaise(line, line.quantity)
   return line
 }
 
@@ -657,6 +671,7 @@ export default function BillingWorkspace({
   const [newCatalogOption, setNewCatalogOption] =
     useState<Record<string, string>>({})
   const [cart, setCart] = useState<CartLine[]>([])
+  const [returnMode, setReturnMode] = useState(false)
   const [cartDiscount, setCartDiscount] = useState("")
   const [cartDiscountPercent, setCartDiscountPercent] = useState("")
   const [placeOfSupply, setPlaceOfSupply] = useState("")
@@ -685,6 +700,7 @@ export default function BillingWorkspace({
   const [busy, setBusy] = useState(false)
   const percentageDiscountPaise = useMemo(() => {
     const netBeforeCartDiscount = cart.reduce((sum, line) => {
+      if (line.lineType === "return") return sum
       const gross = Math.max(0, Math.round(line.unitPricePaise * line.quantity))
       return sum + Math.max(0, gross - line.lineDiscountPaise)
     }, 0)
@@ -718,7 +734,9 @@ export default function BillingWorkspace({
   }, [invoiceEditDiscount, invoiceEditLines, selectedSale])
   const projectedPoints =
     customer && settings
-      ? Math.floor((totals.totalPaise * settings.pointsPerRupee) / 100)
+      ? Math.floor(
+          (Math.max(0, totals.totalPaise) * settings.pointsPerRupee) / 100,
+        )
       : 0
   const paymentTotal = payments.reduce(
     (sum, payment) => sum + payment.amountPaise,
@@ -872,7 +890,19 @@ export default function BillingWorkspace({
     const start = salesRangeStart(salesRange, now)
     const rangeInvoices = invoices.filter((invoice) => {
       const createdAt = new Date(invoice.createdAt)
-      return createdAt >= start && createdAt <= now
+      return (
+        invoice.transactionType === "sale" &&
+        createdAt >= start &&
+        createdAt <= now
+      )
+    })
+    const rangeReturns = invoices.filter((invoice) => {
+      const createdAt = new Date(invoice.createdAt)
+      return (
+        invoice.transactionType === "return" &&
+        createdAt >= start &&
+        createdAt <= now
+      )
     })
     const buckets = createSalesBuckets(salesRange, now)
     rangeInvoices.forEach((invoice) => {
@@ -886,6 +916,11 @@ export default function BillingWorkspace({
     )
     return {
       invoices: rangeInvoices,
+      returns: rangeReturns,
+      returnPaise: rangeReturns.reduce(
+        (sum, invoice) => sum + Math.abs(invoice.totalPaise),
+        0,
+      ),
       buckets,
       totalPaise,
       averagePaise:
@@ -1481,7 +1516,10 @@ export default function BillingWorkspace({
       setMessage(`No active catalog item matches barcode ${cleaned}.`)
       return
     }
-    setCart((lines) => [...lines, toCartLine(item)])
+    setCart((lines) => [
+      ...lines,
+      toCartLine(item, returnMode ? "return" : "purchase"),
+    ])
     setBarcodeScan("")
     setMessage(`${item.name} added from barcode.`)
   }
@@ -1495,7 +1533,7 @@ export default function BillingWorkspace({
     if (!exactMatch) return
     const timer = window.setTimeout(() => addByBarcode(cleaned), 120)
     return () => window.clearTimeout(timer)
-  }, [barcodeScan, catalog])
+  }, [barcodeScan, catalog, returnMode])
 
   useEffect(() => {
     if (view !== "checkout") return
@@ -1518,7 +1556,7 @@ export default function BillingWorkspace({
     }
     window.addEventListener("keydown", captureHardwareScanner)
     return () => window.removeEventListener("keydown", captureHardwareScanner)
-  }, [view, catalog])
+  }, [view, catalog, returnMode])
 
   useEffect(() => {
     if (!showBarcodeScanner || !scannerVideo.current) return
@@ -1553,7 +1591,7 @@ export default function BillingWorkspace({
       stopped = true
       controls?.stop()
     }
-  }, [showBarcodeScanner, catalog])
+  }, [showBarcodeScanner, catalog, returnMode])
 
   const printCatalogBarcode = () => {
     if (!catalogDraft.barcode) return
@@ -1726,6 +1764,7 @@ export default function BillingWorkspace({
       ...lines,
       {
         id: crypto.randomUUID(),
+        lineType: returnMode ? "return" : "purchase",
         itemType: "product",
         name: customName.trim(),
         hsnSac: customHsn.trim(),
@@ -1761,7 +1800,7 @@ export default function BillingWorkspace({
           cartDiscountPaise: combinedCartDiscountPaise,
           placeOfSupplyCode: placeOfSupply || settings.stateCode,
           customer,
-          payments,
+          payments: totals.totalPaise === 0 ? [] : payments,
           idempotencyKey: crypto.randomUUID(),
         }),
       })
@@ -1791,6 +1830,7 @@ export default function BillingWorkspace({
     setCustomerQuery("")
     setCustomers([])
     setPayments([{ id: crypto.randomUUID(), mode: "cash", amountPaise: 0 }])
+    setReturnMode(false)
     setLastInvoice(null)
     setMessage("")
   }
@@ -2143,7 +2183,13 @@ export default function BillingWorkspace({
                             key={item.id}
                             className="billing-product"
                             onClick={() =>
-                              setCart((lines) => [...lines, toCartLine(item)])
+                              setCart((lines) => [
+                                ...lines,
+                                toCartLine(
+                                  item,
+                                  returnMode ? "return" : "purchase",
+                                ),
+                              ])
                             }
                           >
                             <b>{item.name}</b>
@@ -2369,6 +2415,13 @@ export default function BillingWorkspace({
                       <span>Current bill</span>
                       <b>{cart.length} line items</b>
                     </div>
+                    <WorkspaceButton
+                      secondary
+                      active={returnMode}
+                      onClick={() => setReturnMode((active) => !active)}
+                    >
+                      {returnMode ? "Return mode on" : "Return Products"}
+                    </WorkspaceButton>
                     <select
                       className="field"
                       value={placeOfSupply}
@@ -2394,6 +2447,10 @@ export default function BillingWorkspace({
                           <div>
                             <b>{line.name}</b>
                             <span>
+                              {line.lineType === "return"
+                                ? "Return · amount deducted"
+                                : "Purchase"}{" "}
+                              ·{" "}
                               GST {line.gstRateBps / 100}% ·{" "}
                               {line.priceIncludesTax
                                 ? "inclusive"
@@ -2428,6 +2485,7 @@ export default function BillingWorkspace({
                             type="number"
                             min="0"
                             placeholder="Discount ₹"
+                            disabled={line.lineType === "return"}
                             value={line.lineDiscountPaise / 100 || ""}
                             onChange={(event) =>
                               updateLine(line.id, {
@@ -2488,8 +2546,12 @@ export default function BillingWorkspace({
                   </div>
                   <div className="billing-totals">
                     <span>
-                      Total MRP (before discount){" "}
-                      <b>{formatInr(totals.subtotalPaise)}</b>
+                      Normal purchase MRP{" "}
+                      <b>{formatInr(totals.purchaseSubtotalPaise)}</b>
+                    </span>
+                    <span>
+                      Return amount{" "}
+                      <b>-{formatInr(totals.returnSubtotalPaise)}</b>
                     </span>
                     {totals.lineDiscountPaise > 0 && (
                       <span>
@@ -2506,102 +2568,115 @@ export default function BillingWorkspace({
                     <span>
                       Taxable <b>{formatInr(totals.taxablePaise)}</b>
                     </span>
-                    {totals.cgstPaise > 0 && (
+                    {totals.cgstPaise !== 0 && (
                       <span>
                         CGST <b>{formatInr(totals.cgstPaise)}</b>
                       </span>
                     )}
-                    {totals.sgstPaise > 0 && (
+                    {totals.sgstPaise !== 0 && (
                       <span>
                         SGST <b>{formatInr(totals.sgstPaise)}</b>
                       </span>
                     )}
-                    {totals.igstPaise > 0 && (
+                    {totals.igstPaise !== 0 && (
                       <span>
                         IGST <b>{formatInr(totals.igstPaise)}</b>
                       </span>
                     )}
                     <strong>
-                      Total <b>{formatInr(totals.totalPaise)}</b>
+                      Net total <b>{formatInr(totals.totalPaise)}</b>
                     </strong>
                   </div>
-                  <div className="billing-payments">
-                    <div className="billing-section-head">
-                      <b>Payments</b>
-                      <button onClick={addPayment}>+ Split payment</button>
-                    </div>
-                    {payments.map((payment) => (
-                      <div className="billing-payment-row" key={payment.id}>
-                        <select
-                          value={payment.mode}
-                          onChange={(event) =>
-                            setPayments((items) =>
-                              items.map((item) =>
-                                item.id === payment.id
-                                  ? {
-                                      ...item,
-                                      mode: event.target
-                                        .value as BillingPayment["mode"],
-                                    }
-                                  : item,
-                              ),
-                            )
-                          }
-                        >
-                          <option value="cash">Cash</option>
-                          <option value="upi">UPI</option>
-                          <option value="card">Card</option>
-                        </select>
-                        <input
-                          type="number"
-                          min="0"
-                          value={payment.amountPaise / 100 || ""}
-                          onChange={(event) =>
-                            setPayments((items) =>
-                              items.map((item) =>
-                                item.id === payment.id
-                                  ? {
-                                      ...item,
-                                      amountPaise: rupeesToPaise(
-                                        event.target.value,
-                                      ),
-                                    }
-                                  : item,
-                              ),
-                            )
-                          }
-                          placeholder="Amount ₹"
-                        />
-                        <input
-                          value={payment.reference ?? ""}
-                          onChange={(event) =>
-                            setPayments((items) =>
-                              items.map((item) =>
-                                item.id === payment.id
-                                  ? { ...item, reference: event.target.value }
-                                  : item,
-                              ),
-                            )
-                          }
-                          placeholder="Reference"
-                        />
+                  {totals.totalPaise !== 0 && (
+                    <div className="billing-payments">
+                      <div className="billing-section-head">
+                        <b>
+                          {totals.totalPaise < 0
+                            ? "Refund method"
+                            : "Payments"}
+                        </b>
+                        <button onClick={addPayment}>+ Split payment</button>
                       </div>
-                    ))}
-                  </div>
+                      {payments.map((payment) => (
+                        <div className="billing-payment-row" key={payment.id}>
+                          <select
+                            value={payment.mode}
+                            onChange={(event) =>
+                              setPayments((items) =>
+                                items.map((item) =>
+                                  item.id === payment.id
+                                    ? {
+                                        ...item,
+                                        mode: event.target
+                                          .value as BillingPayment["mode"],
+                                      }
+                                    : item,
+                                ),
+                              )
+                            }
+                          >
+                            <option value="cash">Cash</option>
+                            <option value="upi">UPI</option>
+                            <option value="card">Card</option>
+                          </select>
+                          <input
+                            type="number"
+                            min="0"
+                            value={payment.amountPaise / 100 || ""}
+                            onChange={(event) =>
+                              setPayments((items) =>
+                                items.map((item) =>
+                                  item.id === payment.id
+                                    ? {
+                                        ...item,
+                                        amountPaise: rupeesToPaise(
+                                          event.target.value,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              )
+                            }
+                            placeholder="Amount ₹"
+                          />
+                          <input
+                            value={payment.reference ?? ""}
+                            onChange={(event) =>
+                              setPayments((items) =>
+                                items.map((item) =>
+                                  item.id === payment.id
+                                    ? {
+                                        ...item,
+                                        reference: event.target.value,
+                                      }
+                                    : item,
+                                ),
+                              )
+                            }
+                            placeholder="Reference"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <WorkspaceButton
                     disabled={
                       busy ||
                       !cart.length ||
-                      totals.totalPaise <= 0 ||
-                      paymentTotal !== totals.totalPaise
+                      (totals.totalPaise !== 0 &&
+                        paymentTotal !== Math.abs(totals.totalPaise))
                     }
                     onClick={finalizeInvoice}
                   >
                     {busy
                       ? "Finalizing…"
-                      : paymentTotal !== totals.totalPaise
-                        ? `Allocate ${formatInr(totals.totalPaise - paymentTotal)}`
-                        : `Pay ${formatInr(totals.totalPaise)}`}
+                      : totals.totalPaise === 0
+                        ? "Create zero-value bill"
+                        : paymentTotal !== Math.abs(totals.totalPaise)
+                        ? `Allocate ${formatInr(Math.abs(totals.totalPaise) - paymentTotal)}`
+                        : totals.totalPaise < 0
+                          ? `Refund ${formatInr(Math.abs(totals.totalPaise))}`
+                          : `Pay ${formatInr(totals.totalPaise)}`}
                   </WorkspaceButton>
                 </section>
               </div>
@@ -3390,6 +3465,39 @@ export default function BillingWorkspace({
             <section className="billing-panel">
               <div className="billing-section-head">
                 <div>
+                  <span>Returns</span>
+                  <b>{salesReport.returns.length} return bills in this period</b>
+                </div>
+                <strong>{formatInr(salesReport.returnPaise)}</strong>
+              </div>
+              <div className="billing-sales-list">
+                {salesReport.returns.map((invoice) => (
+                  <div className="billing-sales-row" key={invoice.id}>
+                    <button onClick={() => openInvoice(invoice.id)}>
+                      <span>
+                        <b>{invoice.invoiceNumber}</b>
+                        <small>
+                          {invoice.customerName || "Walk-in"} ·{" "}
+                          {new Date(invoice.createdAt).toLocaleString("en-IN")}
+                        </small>
+                      </span>
+                      <em>return</em>
+                      <strong>
+                        {formatInr(Math.abs(invoice.totalPaise))}
+                      </strong>
+                    </button>
+                  </div>
+                ))}
+                {salesReport.returns.length === 0 && (
+                  <div className="billing-search-empty">
+                    No returns were recorded in this period.
+                  </div>
+                )}
+              </div>
+            </section>
+            <section className="billing-panel">
+              <div className="billing-section-head">
+                <div>
                   <span>Sales history</span>
                   <b>{salesReport.invoices.length} invoices in this period</b>
                 </div>
@@ -3411,7 +3519,11 @@ export default function BillingWorkspace({
                     <div className="billing-invoice-row-actions">
                       <button
                         className="billing-edit-invoice"
-                        disabled={invoice.status !== "paid" || busy}
+                        disabled={
+                          invoice.status !== "paid" ||
+                          invoice.returnSubtotalPaise > 0 ||
+                          busy
+                        }
                         onClick={() => openInvoice(invoice.id, true)}
                       >
                         Edit
@@ -3665,6 +3777,9 @@ export default function BillingWorkspace({
                       <span>
                         <b>{item.name}</b>
                         <small>
+                          {item.line_type === "return"
+                            ? "Return · "
+                            : "Purchase · "}
                           {item.hsn_sac} · {item.quantity} {item.unit} · GST{" "}
                           {item.gst_rate_bps / 100}%
                         </small>
@@ -3675,12 +3790,34 @@ export default function BillingWorkspace({
                 </div>
               )}
               <div className="billing-totals">
+                <span>
+                  Normal purchase MRP{" "}
+                  <b>
+                    {formatInr(
+                      editingInvoice
+                        ? invoiceEditTotals.purchaseSubtotalPaise
+                        : Number(
+                            selectedSale.invoice.purchase_subtotal_paise ??
+                              selectedSale.invoice.subtotal_paise,
+                          ),
+                    )}
+                  </b>
+                </span>
+                <span>
+                  Return amount{" "}
+                  <b>
+                    -
+                    {formatInr(
+                      editingInvoice
+                        ? invoiceEditTotals.returnSubtotalPaise
+                        : Number(
+                            selectedSale.invoice.return_subtotal_paise ?? 0,
+                          ),
+                    )}
+                  </b>
+                </span>
                 {editingInvoice && (
                   <>
-                    <span>
-                      Total MRP{" "}
-                      <b>{formatInr(invoiceEditTotals.subtotalPaise)}</b>
-                    </span>
                     {invoiceEditTotals.lineDiscountPaise > 0 && (
                       <span>
                         Item discount{" "}
@@ -3736,7 +3873,7 @@ export default function BillingWorkspace({
                   </b>
                 </span>
                 <strong>
-                  Total{" "}
+                  Net total{" "}
                   <b>
                     {formatInr(
                       editingInvoice
@@ -3772,7 +3909,10 @@ export default function BillingWorkspace({
                 ) : (
                   <WorkspaceButton
                     secondary
-                    disabled={selectedSale.invoice.status !== "paid"}
+                    disabled={
+                      selectedSale.invoice.status !== "paid" ||
+                      Number(selectedSale.invoice.return_subtotal_paise) > 0
+                    }
                     onClick={beginInvoiceEditing}
                   >
                     Edit invoice
@@ -3809,6 +3949,17 @@ export default function BillingWorkspace({
                         customerName: invoice.customer_name,
                         customerPhone: invoice.customer_phone,
                         totalPaise: Number(invoice.total_paise),
+                        purchaseSubtotalPaise: Number(
+                          invoice.purchase_subtotal_paise ??
+                            invoice.subtotal_paise,
+                        ),
+                        returnSubtotalPaise: Number(
+                          invoice.return_subtotal_paise ?? 0,
+                        ),
+                        transactionType:
+                          invoice.transaction_type === "return"
+                            ? "return"
+                            : "sale",
                         pointsAwarded: Number(invoice.points_awarded),
                         pointsReversed: Number(invoice.points_reversed),
                         createdAt: invoice.created_at,
@@ -3821,7 +3972,8 @@ export default function BillingWorkspace({
                 >
                   Download PDF
                 </WorkspaceButton>
-                {selectedSale.invoice.status !== "refunded" && (
+                {selectedSale.invoice.status !== "refunded" &&
+                  Number(selectedSale.invoice.return_subtotal_paise) === 0 && (
                   <WorkspaceButton disabled={busy} onClick={refundInvoice}>
                     Create full credit note
                   </WorkspaceButton>

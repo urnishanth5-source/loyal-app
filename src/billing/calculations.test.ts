@@ -75,4 +75,69 @@ describe("billing calculations", () => {
     expect(totals.lineDiscountPaise).toBe(10000)
     expect(totals.totalPaise).toBe(0)
   })
+
+  it("records a return at its normal price with a negative total", () => {
+    const totals = calculateBillingTotals(
+      [line({ lineType: "return", lineDiscountPaise: 500 })],
+      0,
+      "33",
+      "33",
+    )
+    expect(totals.purchaseSubtotalPaise).toBe(0)
+    expect(totals.returnSubtotalPaise).toBe(11800)
+    expect(totals.lineDiscountPaise).toBe(0)
+    expect(totals.totalPaise).toBe(-11800)
+  })
+
+  it("supports a mixed bill with a positive net total", () => {
+    const totals = calculateBillingTotals(
+      [
+        line({ id: "purchase", unitPricePaise: 20000, gstRateBps: 0 }),
+        line({
+          id: "return",
+          lineType: "return",
+          unitPricePaise: 5000,
+          gstRateBps: 0,
+        }),
+      ],
+      1000,
+      "33",
+      "33",
+    )
+    expect(totals.purchaseSubtotalPaise).toBe(20000)
+    expect(totals.returnSubtotalPaise).toBe(5000)
+    expect(totals.cartDiscountPaise).toBe(1000)
+    expect(totals.totalPaise).toBe(14000)
+  })
+
+  it("supports a mixed bill with a zero net total", () => {
+    const totals = calculateBillingTotals(
+      [
+        line({ id: "purchase", gstRateBps: 0 }),
+        line({ id: "return", lineType: "return", gstRateBps: 0 }),
+      ],
+      0,
+      "33",
+      "33",
+    )
+    expect(totals.totalPaise).toBe(0)
+  })
+
+  it("supports a mixed bill with a negative net total", () => {
+    const totals = calculateBillingTotals(
+      [
+        line({ id: "purchase", unitPricePaise: 5000, gstRateBps: 0 }),
+        line({
+          id: "return",
+          lineType: "return",
+          unitPricePaise: 8000,
+          gstRateBps: 0,
+        }),
+      ],
+      0,
+      "33",
+      "33",
+    )
+    expect(totals.totalPaise).toBe(-3000)
+  })
 })

@@ -47,6 +47,8 @@ const receipt = (
   totals: {
     lines: [line()],
     subtotalPaise: 100000,
+    purchaseSubtotalPaise: 100000,
+    returnSubtotalPaise: 0,
     lineDiscountPaise: 5000,
     cartDiscountPaise: 5000,
     taxablePaise: 85714,
@@ -70,7 +72,7 @@ describe("thermal receipt", () => {
     const html = buildThermalReceiptHtml(receipt(), 80)
     expect(html).toContain("@page { size: 80mm auto")
     expect(html).toContain("TAX INVOICE")
-    expect(html).toContain("Total MRP (before discount)")
+    expect(html).toContain("Normal purchase MRP")
     expect(html).toContain("Item discount")
     expect(html).toContain("Bill discount")
     expect(html).toContain("CGST")

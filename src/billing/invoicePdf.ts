@@ -100,7 +100,9 @@ export async function downloadInvoicePdf({
     text(formatInr(value), 450, emphasize ? 11 : 9, emphasize ? bold : regular)
     y -= emphasize ? 21 : 16
   }
-  totalRow("Total MRP", totals.subtotalPaise)
+  totalRow("Normal purchase MRP", totals.purchaseSubtotalPaise)
+  if (totals.returnSubtotalPaise)
+    totalRow("Return amount", -totals.returnSubtotalPaise)
   if (totals.lineDiscountPaise)
     totalRow("Item discount", -totals.lineDiscountPaise)
   if (totals.cartDiscountPaise)
@@ -109,10 +111,19 @@ export async function downloadInvoicePdf({
   if (totals.cgstPaise) totalRow("CGST", totals.cgstPaise)
   if (totals.sgstPaise) totalRow("SGST", totals.sgstPaise)
   if (totals.igstPaise) totalRow("IGST", totals.igstPaise)
-  totalRow("Total", totals.totalPaise, true)
+  totalRow("Net total", totals.totalPaise, true)
   y -= 10
   text(
-    `Payment: ${payments.map((payment) => `${payment.mode.toUpperCase()} ${formatInr(payment.amountPaise)}`).join(" + ")}`,
+    `${totals.totalPaise < 0 ? "Refund" : "Payment"}: ${
+      payments.length
+        ? payments
+            .map(
+              (payment) =>
+                `${payment.mode.toUpperCase()} ${formatInr(payment.amountPaise)}`,
+            )
+            .join(" + ")
+        : formatInr(0)
+    }`,
     42,
     9,
   )

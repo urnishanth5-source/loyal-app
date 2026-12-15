@@ -71,6 +71,7 @@ export type CatalogItem = {
 
 export type CartLine = {
   id: string
+  lineType?: "purchase" | "return"
   catalogItemId?: string
   itemType: "product" | "service"
   name: string
@@ -99,6 +100,8 @@ export type CalculatedLine = CartLine & {
 export type BillingTotals = {
   lines: CalculatedLine[]
   subtotalPaise: number
+  purchaseSubtotalPaise: number
+  returnSubtotalPaise: number
   lineDiscountPaise: number
   cartDiscountPaise: number
   taxablePaise: number
@@ -130,6 +133,9 @@ export type BillingInvoiceSummary = {
   customerName?: string
   customerPhone?: string
   totalPaise: number
+  purchaseSubtotalPaise: number
+  returnSubtotalPaise: number
+  transactionType: "sale" | "return"
   pointsAwarded: number
   pointsReversed: number
   createdAt: string
