@@ -103,4 +103,15 @@ describe("subscription access", () => {
       ).active,
     ).toBe(false)
   })
+
+  it("requires a verified paid-through date for active Dodo access", () => {
+    const dodo = { dodo_subscription_id: "sub_test" }
+    expect(resolveSubscriptionAccess(paid(dodo), "billing", now).active).toBe(false)
+    expect(resolveSubscriptionAccess(
+      paid({ ...dodo, current_period_end: "2026-04-01T00:00:00Z" }), "billing", now,
+    ).active).toBe(false)
+    expect(resolveSubscriptionAccess(
+      paid({ ...dodo, current_period_end: "2026-04-02T00:00:00Z" }), "billing", now,
+    ).active).toBe(true)
+  })
 })

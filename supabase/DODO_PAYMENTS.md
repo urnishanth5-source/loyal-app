@@ -1,0 +1,23 @@
+# Dodo Payments rollout
+
+Perklyn uses Dodo for business subscriptions only. POS payments, refunds, loyalty and other business workflows are unchanged.
+
+1. Verify in the Razorpay dashboard and Supabase that no Razorpay payments, mandates or settlements are outstanding. Stop if the audit finds any; removing Razorpay code does not cancel a mandate. Do not delete the old subscription or webhook tables.
+2. Use a separate Supabase project/branch and Vercel staging frontend for Dodo test mode. Point the staging frontend at that Supabase backend using the project’s existing Supabase connection workflow. Test checkout is intentionally blocked against the production project and domain. Apply the existing subscription migrations if needed, then apply `20260401000000_dodo_business_subscriptions.sql`. Do not apply unrelated pending migrations as part of this cutover.
+3. Configure these **Supabase Edge Function secrets**, not Vite variables:
+
+   | Name | Purpose |
+   | --- | --- |
+   | `DODO_API_KEY` | API key for the current Dodo environment |
+   | `DODO_PAYMENTS_WEBHOOK_SECRET` | Signing key from the webhook endpoint in that environment |
+   | `DODO_PAYMENTS_MODE` | `test` (default) or `live` |
+   | `DODO_APP_ORIGIN` | Trusted HTTPS staging origin or `https://www.perklyn.in` |
+   | `DODO_CHECKOUT_ENABLED` | Leave unset/false until ready; set `true` to accept new checkouts |
+
+   Add the staging web origin to `ALLOWED_ORIGINS` if it is not already allowed.
+4. Deploy `make-server-3a123995` from `supabase/functions/server`. Configure Dodo to send webhooks to `https://<project-ref>.supabase.co/functions/v1/make-server-3a123995/payments/dodo/webhook`. Dodo does not send a Supabase JWT. Use the deployment configuration that lets the existing Edge Function receive external signed webhooks; if using CLI, deploy `make-server-3a123995` with `--no-verify-jwt`. Confirm the webhook returns 401 without a valid Dodo signature, and confirm user and admin routes still reject unauthenticated requests. Subscribe to payment succeeded/failed and the subscription lifecycle events listed in `dodo.ts`.
+5. Create monthly and annual USD recurring products in the Dodo Dashboard with no trial or discount, no adaptive currency conversion, and the approved Perklyn base amounts. Configure the portal for receipts and payment methods; disable portal plan changes so Perklyn can schedule those for the next renewal. Check that the published price and Dodo tax presentation match the intended offer. In Perklyn `/admin` → Subscription tiers, enter each `pdt_…` ID, publish the tier, and use **Test connection** to check provider availability, signing-secret configuration and mappings.
+6. Enable staging checkout and run monthly and annual paid signup, existing-business checkout, return without payment, failed payment, delayed/replayed webhook, plan change, period-end cancellation, and payment-method recovery. Check code signup, grandfathered and admin override access, and POS/loyalty smoke tests. For a paid signup that did not finish, use the paid-unfinished list in `/admin` to correlate the Dodo receipt; never ask the buyer to pay again.
+7. Repeat product mapping and webhook configuration in live mode on `alndspqybhpvejbsnqnk`. Apply the Dodo migration and deploy the updated Edge Function and Vercel frontend in the same cutover window. Enable live checkout only after readiness checks and perform an approved live smoke test. Disable the obsolete Razorpay webhook and remove its secrets from settings after the audit. If new checkout needs to stop, set `DODO_CHECKOUT_ENABLED=false` but keep the Dodo webhook and verification endpoints running to fulfill in-flight payments.
+
+An ambiguous provider error during checkout creation remains blocked until support verifies whether Dodo created a session, using the attempt ID and provider metadata. Do not clear an ambiguous attempt or a paid attempt to allow another purchase until that check is complete.

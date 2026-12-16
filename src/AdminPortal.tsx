@@ -44,6 +44,7 @@ type AdminTier = {
     interval: "monthly" | "annual"
     amountPaise: number
     currency: string
+    dodoProductId?: string
   }[]
 }
 
@@ -65,15 +66,16 @@ type AdminCustomer = {
   inactiveDays: number
 }
 
-type RazorpayDiagnostic = {
+type DodoDiagnostic = {
   connected: boolean
-  credentials: {
-    mode: "test" | "live" | "unknown"
-    keyIdPreview: string
-    keyIdFormatValid: boolean
-    keySecretPresent: boolean
-    source: string
-  }
+  mode?: "test" | "live"
+  webhookConfigured?: boolean
+  checkoutEnabled?: boolean
+  mappedCount?: number
+  unmappedCount?: number
+  failedEvents?: { event_id: string; event_type: string; received_at: string }[]
+  unfinished?: { id: string; provider_subscription_id: string; checked_at: string }[]
+  unresolved?: { id: string; created_at: string }[]
   error?: string
 }
 
@@ -111,9 +113,9 @@ export default function AdminPortal() {
   )
   const [query, setQuery] = useState("")
   const [message, setMessage] = useState("")
-  const [razorpayDiagnostic, setRazorpayDiagnostic] =
-    useState<RazorpayDiagnostic | null>(null)
-  const [testingRazorpay, setTestingRazorpay] = useState(false)
+  const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
+  const [testingDodo, setTestingDodo] = useState(false)
+  const [productDrafts, setProductDrafts] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(
     Boolean(sessionStorage.getItem(sessionKey)),
   )
@@ -164,30 +166,21 @@ export default function AdminPortal() {
     }
   }
 
-  const testRazorpayConnection = async () => {
-    setTestingRazorpay(true)
-    setRazorpayDiagnostic(null)
+  const testDodoConnection = async () => {
+    setTestingDodo(true)
+    setDodoDiagnostic(null)
     try {
-      setRazorpayDiagnostic(
-        await adminRequest<RazorpayDiagnostic>("/admin/razorpay-status"),
-      )
+      setDodoDiagnostic(await adminRequest<DodoDiagnostic>("/admin/dodo-status"))
     } catch (error) {
-      setRazorpayDiagnostic({
+      setDodoDiagnostic({
         connected: false,
-        credentials: {
-          mode: "unknown",
-          keyIdPreview: "Unavailable",
-          keyIdFormatValid: false,
-          keySecretPresent: false,
-          source: "Unavailable",
-        },
         error:
           error instanceof Error
             ? error.message
-            : "Unable to test Razorpay connection.",
+            : "Unable to test Dodo connection.",
       })
     } finally {
-      setTestingRazorpay(false)
+      setTestingDodo(false)
     }
   }
 
@@ -481,10 +474,13 @@ export default function AdminPortal() {
     }
   }
 
+  const productFor = (tier: AdminTier, interval: "monthly" | "annual") =>
+    productDrafts[`${tier.id}:${interval}`] ?? tier.prices.find((price) => price.interval === interval)?.dodoProductId ?? ""
+
   const publishTier = async (tier: AdminTier) => {
     if (
       !window.confirm(
-        `Publish ${tier.name}? Razorpay Plans will be created for configured prices.`,
+        `Publish ${tier.name} with the matching Dodo products for this environment?`,
       )
     )
       return
@@ -492,6 +488,10 @@ export default function AdminPortal() {
     try {
       await adminRequest(`/admin/subscription-tiers/${tier.id}/publish`, {
         method: "POST",
+        body: JSON.stringify({
+          monthlyProductId: productFor(tier, "monthly"),
+          annualProductId: productFor(tier, "annual"),
+        }),
       })
       await loadAdminData()
       setMessage(`${tier.name} is now available during business signup.`)
@@ -809,7 +809,7 @@ export default function AdminPortal() {
                 ? "Business access control"
                 : view === "customers"
                   ? "Customer activity"
-                  : "Razorpay subscriptions"}
+                  : "Dodo Payments subscriptions"}
             </div>
             <h1>
               {view === "businesses"
@@ -823,7 +823,7 @@ export default function AdminPortal() {
                 ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
                 : view === "customers"
                   ? "Review account age and the number of days since each customer last logged in."
-                  : "Configure tax-inclusive monthly and annual plans. Publishing creates immutable Razorpay prices."}
+                  : "Connect monthly and annual USD plans to matching Dodo products."}
             </p>
           </div>
           <div className="admin-summary">
@@ -892,41 +892,45 @@ export default function AdminPortal() {
         {view === "tiers" ? (
           <>
             <section
-              className={`admin-razorpay-diagnostic ${
-                razorpayDiagnostic
-                  ? razorpayDiagnostic.connected
+              className={`admin-payment-diagnostic ${
+                dodoDiagnostic
+                  ? dodoDiagnostic.connected
                     ? "is-connected"
                     : "is-error"
                   : ""
               }`}
             >
               <div>
-                <span>Razorpay connection</span>
+                <span>Dodo Payments connection</span>
                 <b>
-                  {razorpayDiagnostic
-                    ? razorpayDiagnostic.connected
+                  {dodoDiagnostic
+                    ? dodoDiagnostic.connected
                       ? "Authentication successful"
                       : "Authentication needs attention"
                     : "Test the credentials loaded by the Edge Function"}
                 </b>
-                {razorpayDiagnostic && (
-                  <small>
-                    {razorpayDiagnostic.credentials.mode.toUpperCase()} ·{" "}
-                    {razorpayDiagnostic.credentials.keyIdPreview}
-                    {" · "}
-                    {razorpayDiagnostic.credentials.source}
-                    {razorpayDiagnostic.error
-                      ? ` · ${razorpayDiagnostic.error}`
-                      : " · Razorpay API accepted the credentials"}
-                  </small>
+                {dodoDiagnostic && (
+                  <div role="status" className="grid gap-2">
+                    <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · Checkout {dodoDiagnostic.checkoutEnabled ? "enabled" : "disabled"} · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
+                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} mapped products · ${dodoDiagnostic.unmappedCount ?? 0} published prices missing a mapping`}</small>
+                    {dodoDiagnostic.failedEvents?.map((event) => (
+                      <small key={event.event_id}>Webhook awaiting review: {event.event_type} · {event.event_id}</small>
+                    ))}
+                    {dodoDiagnostic.unfinished?.map((item) => (
+                      <small key={item.id}>Paid signup not completed: {item.provider_subscription_id} · Attempt {item.id}</small>
+                    ))}
+                    {dodoDiagnostic.unresolved?.map((item) => (
+                      <small key={item.id}>Checkout creation needs review: {item.id}</small>
+                    ))}
+                  </div>
                 )}
               </div>
               <button
                 type="button"
-                disabled={testingRazorpay}
-                onClick={testRazorpayConnection}
+                disabled={testingDodo}
+                onClick={testDodoConnection}
               >
-                {testingRazorpay ? "Testing…" : "Test connection"}
+                {testingDodo ? "Testing…" : "Test connection"}
               </button>
             </section>
             <div className="admin-tier-layout">
@@ -990,7 +994,7 @@ export default function AdminPortal() {
               </fieldset>
               <div className="admin-tier-prices">
                 <label>
-                  Monthly final price $
+                  Monthly plan price $
                   <input
                     type="number"
                     min=".01"
@@ -1005,7 +1009,7 @@ export default function AdminPortal() {
                   />
                 </label>
                 <label>
-                  Annual final price $
+                  Annual plan price $
                   <input
                     type="number"
                     min=".01"
@@ -1021,9 +1025,9 @@ export default function AdminPortal() {
                 </label>
               </div>
               <small>
-                Prices are the final amount charged, inclusive of applicable
-                taxes. Editing a published price creates a new Razorpay Plan;
-                existing subscribers keep their old price.
+                Use matching recurring USD products from the Dodo Dashboard.
+                Dodo shows any applicable tax at checkout. Use a new Dodo product
+                for a new price; existing subscribers keep their old price.
               </small>
               <div className="admin-tier-actions">
                 <button disabled={loading} type="submit">
@@ -1069,13 +1073,26 @@ export default function AdminPortal() {
                         ))
                       : "No published prices"}
                   </div>
+                  <div className="grid gap-3">
+                    {(["monthly", "annual"] as const).map((interval) => (
+                      (interval === "monthly" ? tier.draftMonthlyPaise : tier.draftAnnualPaise) ? (
+                        <label key={interval} className="grid gap-1 text-sm">
+                          {interval === "monthly" ? "Monthly" : "Annual"} Dodo product ID
+                          <input className="field min-h-11" value={productFor(tier, interval)} placeholder="pdt_…"
+                            onChange={(event) => setProductDrafts((drafts) => ({ ...drafts, [`${tier.id}:${interval}`]: event.target.value }))}
+                          />
+                        </label>
+                      ) : null
+                    ))}
+                  </div>
                   <div className="admin-tier-actions">
                     <button type="button" onClick={() => editTier(tier)}>
                       Edit
                     </button>
                     <button
                       type="button"
-                      disabled={loading}
+                      disabled={loading || Boolean(tier.draftMonthlyPaise && !productFor(tier, "monthly").trim()) ||
+                        Boolean(tier.draftAnnualPaise && !productFor(tier, "annual").trim())}
                       onClick={() => publishTier(tier)}
                     >
                       {tier.published ? "Publish new prices" : "Publish"}

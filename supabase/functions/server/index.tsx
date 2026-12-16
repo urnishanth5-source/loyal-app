@@ -1,8 +1,10 @@
-import { Hono } from "npm:hono"
-import { cors } from "npm:hono/cors"
+import { Hono } from "npm:hono@4.13.14"
+import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
+import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
+import { registerDodoRoutes } from "./dodo_routes.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -101,120 +103,6 @@ const secureTextEqual = async (left: string, right: string) => {
 }
 
 const threeDaysMs = 3 * 24 * 60 * 60 * 1000
-const razorpayCredentials = () => {
-  const rawReplacementKeyId =
-    Deno.env.get("RAZORPAY_API_KEY_ID") ?? ""
-  const rawReplacementKeySecret =
-    Deno.env.get("RAZORPAY_API_KEY_SECRET") ?? ""
-  const rawFallbackKeyId = Deno.env.get("RAZORPAY_KEY_ID") ?? ""
-  const rawFallbackKeySecret = Deno.env.get("RAZORPAY_KEY_SECRET") ?? ""
-  const replacementKeyId = rawReplacementKeyId.trim()
-  const replacementKeySecret = rawReplacementKeySecret.trim()
-  const useReplacement = Boolean(replacementKeyId && replacementKeySecret)
-  const rawKeyId = useReplacement
-    ? rawReplacementKeyId
-    : rawFallbackKeyId
-  const rawKeySecret = useReplacement
-    ? rawReplacementKeySecret
-    : rawFallbackKeySecret
-  const keyId = rawKeyId.trim()
-  const keySecret = rawKeySecret.trim()
-  const source = useReplacement
-    ? "RAZORPAY_API_KEY_*"
-    : "RAZORPAY_KEY_*"
-  // TEMPORARY: remove after Razorpay credentials are confirmed in production.
-  console.info("Temporary Razorpay credential diagnostics", {
-    source,
-    keyIdPrefix: keyId.slice(0, 9),
-    selected: {
-      keyIdRawLength: rawKeyId.length,
-      keyIdTrimmedLength: keyId.length,
-      keySecretRawLength: rawKeySecret.length,
-      keySecretTrimmedLength: keySecret.length,
-      keyIdHasWrappingQuotes: /^(['"]).*\1$/.test(keyId),
-      keySecretHasWrappingQuotes: /^(['"]).*\1$/.test(keySecret),
-    },
-    candidates: {
-      replacementKeyIdLength: replacementKeyId.length,
-      replacementKeySecretLength: replacementKeySecret.length,
-      fallbackKeyIdLength: rawFallbackKeyId.trim().length,
-      fallbackKeySecretLength: rawFallbackKeySecret.trim().length,
-    },
-  })
-  if (!keyId || !keySecret)
-    throw new Error(
-      "Razorpay is not configured. Add the Razorpay Key ID and Key Secret in Make Settings.",
-    )
-  return {
-    keyId,
-    keySecret,
-    source,
-  }
-}
-const razorpayRequest = async (
-  path: string,
-  options: { method?: string; body?: unknown } = {},
-) => {
-  const { keyId, keySecret } = razorpayCredentials()
-  const response = await fetch(`https://api.razorpay.com/v1${path}`, {
-    method: options.method ?? "GET",
-    headers: {
-      Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`,
-      "Content-Type": "application/json",
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-  })
-  const responseText = await response.text()
-  let result: any = {}
-  try {
-    result = responseText ? JSON.parse(responseText) : {}
-  } catch {
-    result = {}
-  }
-  if (!response.ok) {
-    const errorDetails =
-      typeof result?.error === "string"
-        ? result.error
-        : result?.error?.description ??
-          result?.error?.reason ??
-          result?.message ??
-          ""
-    const errorCode =
-      typeof result?.error === "object" ? cleanText(result.error.code, 80) : ""
-    const safeDetails = cleanText(errorDetails, 240)
-    const statusLabel = `HTTP ${response.status}${errorCode ? ` · ${errorCode}` : ""}`
-    console.error("Razorpay API request failed", {
-      path,
-      method: options.method ?? "GET",
-      status: response.status,
-      code: errorCode || undefined,
-      details: safeDetails || undefined,
-    })
-    throw new Error(
-      safeDetails
-        ? `Razorpay ${statusLabel}: ${safeDetails}`
-        : `Razorpay request failed (${statusLabel}). Check that the API credentials and USD subscriptions are enabled for this account.`,
-    )
-  }
-  return result
-}
-const hmacSha256 = async (value: string, secret: string) => {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  )
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(value),
-  )
-  return Array.from(new Uint8Array(signature))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")
-}
 const validUuid = (value: unknown) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     String(value ?? ""),
@@ -259,6 +147,9 @@ const subscriptionResponse = (access: any) => {
     cancelAtPeriodEnd: Boolean(subscription?.cancel_at_period_end),
     accessOverride: subscription?.access_override ?? "none",
     pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
+    hasDodoBilling: Boolean(subscription?.dodo_customer_id && subscription?.dodo_mode === dodoMode()),
+    canStartCheckout: Boolean(subscription?.payment_required && !["active", "authenticated", "cancel_at_period_end"].includes(subscription.status)
+      && (!subscription.dodo_subscription_id || ["cancelled", "completed"].includes(subscription.status))),
   }
 }
 
@@ -1269,11 +1160,13 @@ const tierResponse = (tier: any, prices: any[] = []) => ({
       amountPaise: Number(price.amount_paise),
       currency: price.currency ?? "USD",
       taxInclusive: Boolean(price.tax_inclusive),
+      ...(price.dodo_product_id ? { dodoProductId: price.dodo_product_id } : {}),
     })),
 })
 
 const loadPublishedTiers = async () => {
-  const [tierResult, priceResult] = await Promise.all([
+  if (!checkoutEnabled()) return []
+  const [tierResult, priceResult, mappingResult] = await Promise.all([
     adminClient()
       .from("subscription_tiers")
       .select("*")
@@ -1285,6 +1178,7 @@ const loadPublishedTiers = async () => {
       .from("subscription_tier_prices")
       .select("*")
       .is("retired_at", null),
+    adminClient().from("dodo_subscription_products").select("tier_price_id").eq("mode", dodoMode()),
   ])
   if (tierResult.error) {
     if (
@@ -1295,8 +1189,10 @@ const loadPublishedTiers = async () => {
     throw tierResult.error
   }
   if (priceResult.error) throw priceResult.error
+  if (mappingResult.error) return []
+  const mapped = new Set((mappingResult.data ?? []).map((row: any) => row.tier_price_id))
   return (tierResult.data ?? [])
-    .map((tier: any) => tierResponse(tier, priceResult.data ?? []))
+    .map((tier: any) => tierResponse(tier, (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))))
     .filter((tier: any) => tier.prices.length > 0)
 }
 
@@ -1307,67 +1203,25 @@ app.get(`${prefix}/subscription/tiers`, async (c) =>
 app.get(`${prefix}/admin/subscription-tiers`, async (c) => {
   const session = await authenticatedAdmin(c)
   if (!session) return c.json({ error: "Admin session expired." }, 401)
-  const [tierResult, priceResult] = await Promise.all([
+  const [tierResult, priceResult, mappingResult] = await Promise.all([
     adminClient()
       .from("subscription_tiers")
       .select("*")
       .order("sort_order")
       .order("created_at"),
     adminClient().from("subscription_tier_prices").select("*"),
+    adminClient().from("dodo_subscription_products").select("tier_price_id,product_id").eq("mode", dodoMode()),
   ])
   if (tierResult.error) throw tierResult.error
   if (priceResult.error) throw priceResult.error
+  const products = new Map((mappingResult.data ?? []).map((row: any) => [row.tier_price_id, row.product_id]))
   return c.json({
     tiers: (tierResult.data ?? []).map((tier: any) =>
-      tierResponse(tier, priceResult.data ?? []),
+      tierResponse(tier, (priceResult.data ?? []).map((price: any) => ({
+        ...price, dodo_product_id: products.get(price.id),
+      }))),
     ),
   })
-})
-
-app.get(`${prefix}/admin/razorpay-status`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  try {
-    const { keyId, keySecret, source } = razorpayCredentials()
-    const mode = keyId.startsWith("rzp_test_")
-      ? "test"
-      : keyId.startsWith("rzp_live_")
-        ? "live"
-        : "unknown"
-    const keyIdPreview =
-      keyId.length > 13
-        ? `${keyId.slice(0, 9)}…${keyId.slice(-4)}`
-        : "Invalid Key ID format"
-    const credentials = {
-      mode,
-      keyIdPreview,
-      keyIdFormatValid: /^rzp_(test|live)_[A-Za-z0-9]+$/.test(keyId),
-      keySecretPresent: keySecret.length > 0,
-      source,
-    }
-    try {
-      await razorpayRequest("/plans?count=1")
-      return c.json({ connected: true, credentials })
-    } catch (error: any) {
-      return c.json({
-        connected: false,
-        credentials,
-        error: cleanText(error?.message ?? "Razorpay authentication failed.", 300),
-      })
-    }
-  } catch (error: any) {
-    return c.json({
-      connected: false,
-      credentials: {
-        mode: "unknown",
-        keyIdPreview: "Not configured",
-        keyIdFormatValid: false,
-        keySecretPresent: false,
-        source: "Not configured",
-      },
-      error: cleanText(error?.message ?? "Razorpay is not configured.", 300),
-    })
-  }
 })
 
 const tierInput = (body: any) => {
@@ -1443,98 +1297,6 @@ app.put(`${prefix}/admin/subscription-tiers/:id`, async (c) => {
     return c.json({ tier: tierResponse(data) })
   } catch (error: any) {
     return c.json({ error: error?.message ?? "Unable to update tier." }, 400)
-  }
-})
-
-app.post(`${prefix}/admin/subscription-tiers/:id/publish`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  if (!validUuid(c.req.param("id")))
-    return c.json({ error: "Invalid tier ID." }, 400)
-  try {
-    const { data: tier, error: tierError } = await adminClient()
-      .from("subscription_tiers")
-      .select("*")
-      .eq("id", c.req.param("id"))
-      .single()
-    if (tierError) throw tierError
-    if (
-      safeEntitlements(tier.entitlements).length === 0 ||
-      (!tier.draft_monthly_paise && !tier.draft_annual_paise)
-    )
-      throw new Error(
-        "Add at least one feature and a monthly or annual price before publishing.",
-      )
-    const { data: activePrices, error: priceError } = await adminClient()
-      .from("subscription_tier_prices")
-      .select("*")
-      .eq("tier_id", tier.id)
-      .is("retired_at", null)
-    if (priceError) throw priceError
-    const nextPrices: any[] = []
-    for (const [interval, amount] of [
-      ["monthly", tier.draft_monthly_paise],
-      ["annual", tier.draft_annual_paise],
-    ] as const) {
-      if (!amount) continue
-      const existing = (activePrices ?? []).find(
-        (price: any) =>
-          price.interval === interval &&
-          price.currency === "USD" &&
-          Number(price.amount_paise) === Number(amount),
-      )
-      if (existing) {
-        nextPrices.push(existing)
-        continue
-      }
-      const plan = await razorpayRequest("/plans", {
-        method: "POST",
-        body: {
-          period: interval === "monthly" ? "monthly" : "yearly",
-          interval: 1,
-          item: {
-            name: `Perklyn ${tier.name} ${interval}`,
-            description: cleanText(tier.description, 240),
-            amount: Number(amount),
-            currency: "USD",
-          },
-          notes: { perklyn_tier_id: tier.id, interval },
-        },
-      })
-      const { data: inserted, error: insertError } = await adminClient().rpc(
-        "perklyn_publish_subscription_price",
-        {
-          p_tier_id: tier.id,
-          p_interval: interval,
-          p_amount_paise: Number(amount),
-          p_razorpay_plan_id: plan.id,
-        },
-      )
-      if (insertError) throw insertError
-      nextPrices.push(inserted)
-    }
-    const keepIds = nextPrices.map((price) => price.id)
-    for (const price of activePrices ?? []) {
-      if (!keepIds.includes(price.id))
-        await adminClient()
-          .from("subscription_tier_prices")
-          .update({ retired_at: new Date().toISOString() })
-          .eq("id", price.id)
-    }
-    const { data: savedTier, error: saveError } = await adminClient()
-      .from("subscription_tiers")
-      .update({
-        published: true,
-        archived_at: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", tier.id)
-      .select("*")
-      .single()
-    if (saveError) throw saveError
-    return c.json({ tier: tierResponse(savedTier, nextPrices) })
-  } catch (error: any) {
-    return c.json({ error: error?.message ?? "Unable to publish tier." }, 400)
   }
 })
 
@@ -1843,18 +1605,6 @@ app.put(`${prefix}/admin/businesses/:id/subscription-override`, async (c) => {
   })
 })
 
-const razorpaySubscriptionStatus = (status: unknown) => {
-  const value = String(status ?? "")
-  if (["authenticated", "active", "pending", "halted", "cancelled", "completed"].includes(value))
-    return value === "pending" ? "past_due" : value
-  return "pending"
-}
-const unixDate = (value: unknown) => {
-  const seconds = Number(value)
-  return Number.isFinite(seconds) && seconds > 0
-    ? new Date(seconds * 1000).toISOString()
-    : null
-}
 const loadTierPrice = async (priceId: string) => {
   const { data, error } = await adminClient()
     .from("subscription_tier_prices")
@@ -1866,454 +1616,6 @@ const loadTierPrice = async (priceId: string) => {
     throw new Error("The selected subscription price is no longer available.")
   return data
 }
-
-app.post(`${prefix}/business-signup/preflight`, async (c) => {
-  try {
-    const body = await c.req.json()
-    const ownerName = cleanText(body.name, 120)
-    const businessName = cleanText(body.businessName, 160)
-    const phone = normalizePhone(String(body.phone ?? ""))
-    const email = String(body.email ?? "").trim().toLowerCase()
-    const tierPriceId = String(body.tierPriceId ?? "")
-    const deviceId = deviceIdentifier(c)
-    if (
-      !ownerName ||
-      !businessName ||
-      phone.length < 10 ||
-      phone.length > 15 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-      !validUuid(tierPriceId) ||
-      !deviceId
-    )
-      return c.json({ error: "Complete all business signup details." }, 400)
-    if (
-      !(await checkRateLimit(
-        "paid-signup",
-        `${requestIdentifier(c)}:${phone}`,
-        5,
-        60 * 60 * 1000,
-      ))
-    )
-      return c.json(
-        { error: "Too many signup attempts. Try again later." },
-        429,
-      )
-    if (await kv.get(`login:business:${phone}`))
-      return c.json(
-        { error: "A business account already exists for this phone number." },
-        409,
-      )
-    const price = await loadTierPrice(tierPriceId)
-    const razorpaySubscription = await razorpayRequest("/subscriptions", {
-      method: "POST",
-      body: {
-        plan_id: price.razorpay_plan_id,
-        total_count: price.interval === "monthly" ? 60 : 10,
-        customer_notify: 1,
-        notes: {
-          perklyn_tier_price_id: price.id,
-          business_name: businessName,
-          phone,
-        },
-      },
-    })
-    const token = randomToken()
-    const { data: pending, error } = await adminClient()
-      .from("pending_business_signups")
-      .insert({
-        token_hash: await hashText(token),
-        owner_name: ownerName,
-        business_name: businessName,
-        phone,
-        email,
-        tier_price_id: price.id,
-        razorpay_subscription_id: razorpaySubscription.id,
-        expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-      })
-      .select("id")
-      .single()
-    if (error) throw error
-    const { keyId } = razorpayCredentials()
-    return c.json({
-      pendingId: pending.id,
-      token,
-      keyId,
-      subscriptionId: razorpaySubscription.id,
-      businessName,
-      ownerName,
-      phone,
-      email,
-      tier: {
-        name: price.subscription_tiers.name,
-        interval: price.interval,
-        amountPaise: Number(price.amount_paise),
-        currency: price.currency ?? "USD",
-      },
-    })
-  } catch (error: any) {
-    return c.json(
-      { error: error?.message ?? "Unable to start subscription checkout." },
-      400,
-    )
-  }
-})
-
-const pendingSignupByToken = async (token: string) => {
-  if (!token || token.length > 200) return null
-  const { data, error } = await adminClient()
-    .from("pending_business_signups")
-    .select("*,subscription_tier_prices(*,subscription_tiers(*))")
-    .eq("token_hash", await hashText(token))
-    .maybeSingle()
-  if (error) throw error
-  return data
-}
-
-app.get(`${prefix}/business-signup/pending/:token`, async (c) => {
-  const pending = await pendingSignupByToken(c.req.param("token"))
-  if (!pending) return c.json({ error: "Pending signup was not found." }, 404)
-  return c.json({
-    pending: {
-      businessName: pending.business_name,
-      ownerName: pending.owner_name,
-      email: pending.email,
-      phone: pending.phone,
-      paymentStatus: pending.payment_status,
-      consumed: Boolean(pending.consumed_user_id),
-      expiresAt: pending.expires_at,
-      tierName: pending.subscription_tier_prices?.subscription_tiers?.name ?? "",
-      interval: pending.subscription_tier_prices?.interval,
-      amountPaise: Number(pending.subscription_tier_prices?.amount_paise ?? 0),
-      currency: pending.subscription_tier_prices?.currency ?? "USD",
-    },
-  })
-})
-
-app.post(`${prefix}/business-signup/complete`, async (c) => {
-  try {
-    const body = await c.req.json()
-    const token = String(body.token ?? "")
-    const password = String(body.password ?? "")
-    const paymentId = cleanText(body.razorpayPaymentId, 120)
-    const pending = await pendingSignupByToken(token)
-    if (!pending) return c.json({ error: "Pending signup was not found." }, 404)
-    const subscriptionId =
-      cleanText(body.razorpaySubscriptionId, 120) ||
-      pending.razorpay_subscription_id ||
-      ""
-    const signature = cleanText(body.razorpaySignature, 256)
-    if (pending.consumed_user_id) {
-      const profile = await kv.get(`profile:${pending.consumed_user_id}`)
-      return c.json({ profile, duplicate: true })
-    }
-    if (
-      new Date(pending.expires_at).getTime() <= Date.now() &&
-      !pending.paid_at
-    )
-      return c.json({ error: "This signup checkout has expired." }, 410)
-    if (password.length < 10 || password.length > 128)
-      return c.json(
-        { error: "Password must contain between 10 and 128 characters." },
-        400,
-      )
-    if (subscriptionId !== pending.razorpay_subscription_id)
-      return c.json({ error: "Payment confirmation is incomplete." }, 400)
-    if (!pending.paid_at) {
-      if (!paymentId || !signature)
-        return c.json({ error: "Payment confirmation is incomplete." }, 400)
-      const { keySecret } = razorpayCredentials()
-      const expected = await hmacSha256(
-        `${paymentId}|${subscriptionId}`,
-        keySecret,
-      )
-      if (!(await secureTextEqual(signature, expected)))
-        return c.json({ error: "Payment signature verification failed." }, 403)
-    }
-    const razorpaySubscription = await razorpayRequest(
-      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
-    )
-    if (
-      razorpaySubscription.id !== subscriptionId ||
-      !["authenticated", "active"].includes(razorpaySubscription.status)
-    )
-      return c.json(
-        { error: "Razorpay has not confirmed this subscription payment." },
-        409,
-      )
-    const existingLogin = await kv.get(`login:business:${pending.phone}`)
-    if (existingLogin?.userId) {
-      const existingProfile = await kv.get(`profile:${existingLogin.userId}`)
-      if (existingProfile?.email === pending.email) {
-        const now = new Date().toISOString()
-        await adminClient()
-          .from("pending_business_signups")
-          .update({
-            consumed_user_id: existingLogin.userId,
-            consumed_at: now,
-            paid_at: pending.paid_at ?? now,
-            payment_status: "paid",
-            updated_at: now,
-          })
-          .eq("id", pending.id)
-        return c.json({ profile: existingProfile, duplicate: true })
-      }
-      return c.json(
-        { error: "A business account already exists for this phone number." },
-        409,
-      )
-    }
-    const deviceId = deviceIdentifier(c)
-    if (!deviceId)
-      return c.json({ error: "This device could not be verified." }, 400)
-    const deviceSignupKey = `signup-device:${await hashText(deviceId)}`
-    const storedDeviceSignups = await kv.get(deviceSignupKey)
-    const deviceAccountIds = Array.from(
-      new Set(
-        (Array.isArray(storedDeviceSignups?.accountIds)
-          ? storedDeviceSignups.accountIds
-          : []
-        )
-          .map((value: unknown) => cleanText(value, 80))
-          .filter(Boolean),
-      ),
-    )
-    if (deviceAccountIds.length >= 5)
-      return c.json(
-        { error: "This device has reached the limit of 5 new accounts." },
-        429,
-      )
-    const { data: authResult, error: authError } =
-      await adminClient().auth.admin.createUser({
-        email: pending.email,
-        password,
-        email_confirm: true,
-        user_metadata: {
-          role: "business",
-          name: pending.owner_name,
-          phone: pending.phone,
-          email: pending.email,
-          businessName: pending.business_name,
-          signupMethod: "razorpay",
-        },
-      })
-    if (authError) {
-      await adminClient()
-        .from("pending_business_signups")
-        .update({
-          paid_at: new Date().toISOString(),
-          payment_status: "paid",
-          support_review_reason: authError.message,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", pending.id)
-      throw authError
-    }
-    const profile = {
-      id: authResult.user.id,
-      role: "business",
-      name: pending.owner_name,
-      phone: pending.phone,
-      email: pending.email,
-      businessName: pending.business_name,
-      signupMethod: "razorpay",
-      createdAt: new Date().toISOString(),
-    }
-    await kv.mset(
-      [
-        `profile:${authResult.user.id}`,
-        `login:business:${pending.phone}`,
-        deviceSignupKey,
-      ],
-      [
-        profile,
-        { email: pending.email, userId: authResult.user.id },
-        {
-          accountIds: [...deviceAccountIds, authResult.user.id],
-          count: deviceAccountIds.length + 1,
-          updatedAt: new Date().toISOString(),
-        },
-      ],
-    )
-    const price = pending.subscription_tier_prices
-    const now = new Date().toISOString()
-    const { error: subscriptionError } = await adminClient()
-      .from("business_subscriptions")
-      .insert({
-        owner_user_id: authResult.user.id,
-        signup_method: "razorpay",
-        payment_required: true,
-        tier_id: price.tier_id,
-        tier_price_id: price.id,
-        interval: price.interval,
-        razorpay_subscription_id: subscriptionId,
-        status: razorpaySubscriptionStatus(razorpaySubscription.status),
-        current_period_start: unixDate(razorpaySubscription.current_start),
-        current_period_end: unixDate(razorpaySubscription.current_end),
-      })
-    if (subscriptionError) {
-      await adminClient().auth.admin.deleteUser(authResult.user.id, false)
-      await Promise.all([
-        kv.del(`profile:${authResult.user.id}`),
-        kv.del(`login:business:${pending.phone}`),
-        kv.set(deviceSignupKey, {
-          ...storedDeviceSignups,
-          accountIds: deviceAccountIds,
-          count: deviceAccountIds.length,
-          updatedAt: new Date().toISOString(),
-        }),
-      ])
-      throw subscriptionError
-    }
-    await adminClient()
-      .from("pending_business_signups")
-      .update({
-        payment_status: "paid",
-        paid_at: now,
-        consumed_user_id: authResult.user.id,
-        consumed_at: now,
-        updated_at: now,
-      })
-      .eq("id", pending.id)
-    background(
-      sendWelcomeEmail({
-        userId: authResult.user.id,
-        name: pending.owner_name,
-        email: pending.email,
-        role: "business",
-      }),
-    )
-    return c.json({ profile }, 201)
-  } catch (error: any) {
-    return c.json(
-      { error: error?.message ?? "Unable to complete business signup." },
-      400,
-    )
-  }
-})
-
-app.post(`${prefix}/payments/razorpay/webhook`, async (c) => {
-  const rawBody = await c.req.text()
-  const suppliedSignature = c.req.header("X-Razorpay-Signature") ?? ""
-  const webhookSecret = Deno.env.get("RAZORPAY_WEBHOOK_SECRET")?.trim() ?? ""
-  if (!webhookSecret)
-    return c.json({ error: "Razorpay webhook is not configured." }, 503)
-  const expectedSignature = await hmacSha256(rawBody, webhookSecret)
-  if (!(await secureTextEqual(suppliedSignature, expectedSignature)))
-    return c.json({ error: "Invalid webhook signature." }, 401)
-  let payload: any
-  try {
-    payload = JSON.parse(rawBody)
-  } catch {
-    return c.json({ error: "Invalid webhook payload." }, 400)
-  }
-  const subscription =
-    payload?.payload?.subscription?.entity ??
-    payload?.payload?.payment?.entity?.subscription_id ??
-    payload?.payload?.payment?.entity?.subscription
-  const subscriptionId =
-    typeof subscription === "string" ? subscription : subscription?.id
-  const payment = payload?.payload?.payment?.entity
-  const eventId =
-    c.req.header("X-Razorpay-Event-Id") ||
-    (await hashText(
-      `${payload.event}:${subscriptionId ?? ""}:${payment?.id ?? ""}:${payload.created_at ?? ""}`,
-    ))
-  const { data: existing } = await adminClient()
-    .from("razorpay_webhook_events")
-    .select("event_id,processing_status")
-    .eq("event_id", eventId)
-    .maybeSingle()
-  if (existing?.processing_status === "processed")
-    return c.json({ accepted: true, duplicate: true })
-  await adminClient().from("razorpay_webhook_events").upsert({
-    event_id: eventId,
-    event_type: cleanText(payload.event, 120),
-    razorpay_subscription_id: subscriptionId ?? null,
-    razorpay_payment_id: payment?.id ?? null,
-    payload,
-    processing_status: "received",
-  })
-  try {
-    if (subscriptionId) {
-      const entity =
-        typeof subscription === "object"
-          ? subscription
-          : await razorpayRequest(
-              `/subscriptions/${encodeURIComponent(subscriptionId)}`,
-            )
-      const status = razorpaySubscriptionStatus(entity.status)
-      const eventName = String(payload.event ?? "")
-      const now = new Date()
-      const update: any = {
-        status: eventName.includes("payment.failed") ? "past_due" : status,
-        current_period_start: unixDate(entity.current_start),
-        current_period_end: unixDate(entity.current_end),
-        updated_at: now.toISOString(),
-      }
-      const planId =
-        typeof entity.plan_id === "string" ? entity.plan_id : entity.plan_id?.id
-      if (planId && ["authenticated", "active"].includes(status)) {
-        const { data: appliedPrice } = await adminClient()
-          .from("subscription_tier_prices")
-          .select("id,tier_id,interval")
-          .eq("razorpay_plan_id", planId)
-          .maybeSingle()
-        if (appliedPrice) {
-          update.tier_id = appliedPrice.tier_id
-          update.tier_price_id = appliedPrice.id
-          update.interval = appliedPrice.interval
-          update.pending_tier_price_id = null
-          update.change_scheduled_at = null
-        }
-      }
-      if (
-        status === "past_due" ||
-        status === "halted" ||
-        eventName.includes("payment.failed")
-      )
-        update.grace_ends_at = new Date(
-          now.getTime() + threeDaysMs,
-        ).toISOString()
-      if (["authenticated", "active"].includes(status))
-        update.grace_ends_at = null
-      if (status === "cancelled") {
-        update.cancelled_at = now.toISOString()
-        update.cancel_at_period_end = false
-      }
-      await adminClient()
-        .from("business_subscriptions")
-        .update(update)
-        .eq("razorpay_subscription_id", subscriptionId)
-      if (["authenticated", "active"].includes(status))
-        await adminClient()
-          .from("pending_business_signups")
-          .update({
-            payment_status: "paid",
-            paid_at: now.toISOString(),
-            updated_at: now.toISOString(),
-          })
-          .eq("razorpay_subscription_id", subscriptionId)
-    }
-    await adminClient()
-      .from("razorpay_webhook_events")
-      .update({
-        processing_status: "processed",
-        processed_at: new Date().toISOString(),
-      })
-      .eq("event_id", eventId)
-    return c.json({ accepted: true })
-  } catch (error: any) {
-    await adminClient()
-      .from("razorpay_webhook_events")
-      .update({
-        processing_status: "failed",
-        processing_error: cleanText(error?.message, 500),
-        processed_at: new Date().toISOString(),
-      })
-      .eq("event_id", eventId)
-    return c.json({ error: "Webhook processing failed." }, 500)
-  }
-})
 
 const ownerSubscription = async (userId: string, businessId?: number) => {
   let query = adminClient()
@@ -2337,7 +1639,7 @@ app.get(`${prefix}/subscription/me`, async (c) => {
     if (business?._ownerId !== user.id)
       return c.json({ error: "Business was not found." }, 404)
   }
-  const subscription = await ownerSubscription(user.id, businessId)
+  let subscription = await ownerSubscription(user.id, businessId)
   if (!subscription)
     return c.json({
       subscription: {
@@ -2349,6 +1651,21 @@ app.get(`${prefix}/subscription/me`, async (c) => {
         entitlements: allSubscriptionCapabilities,
       },
     })
+  if (businessId && subscription.dodo_subscription_id && subscription.dodo_mode === dodoMode() &&
+    (Date.parse(subscription.current_period_end ?? "") <= Date.now() ||
+      ["past_due", "halted"].includes(subscription.status)) &&
+    await checkRateLimit("dodo-renewal-refresh", user.id, 4, 60_000)) {
+    try {
+      const checkedAt = new Date().toISOString()
+      const remote = await dodoRequest(`/subscriptions/${encodeURIComponent(subscription.dodo_subscription_id)}`)
+      if (remote.subscription_id === subscription.dodo_subscription_id) {
+        await dodoSubscriptions(adminClient).apply(remote, checkedAt)
+        subscription = await ownerSubscription(user.id, businessId) ?? subscription
+      }
+    } catch {
+      // The verified paid-through date and grace period still govern local access.
+    }
+  }
   const access = businessId
     ? await effectiveSubscriptionAccess(businessId)
     : {
@@ -2374,192 +1691,11 @@ app.get(`${prefix}/subscription/me`, async (c) => {
   })
 })
 
-app.post(`${prefix}/subscription/checkout`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  try {
-    const body = await c.req.json()
-    const businessId = Number(body.businessId)
-    const business = await kv.get(`business:${businessId}`)
-    if (business?._ownerId !== user.id)
-      return c.json({ error: "Business was not found." }, 404)
-    const current = await ownerSubscription(user.id, businessId)
-    if (!current?.payment_required)
-      return c.json(
-        { error: "This business does not require a subscription." },
-        409,
-      )
-    const price = await loadTierPrice(String(body.tierPriceId ?? ""))
-    const razorpaySubscription = await razorpayRequest("/subscriptions", {
-      method: "POST",
-      body: {
-        plan_id: price.razorpay_plan_id,
-        total_count: price.interval === "monthly" ? 60 : 10,
-        customer_notify: 1,
-        notes: {
-          perklyn_business_id: String(businessId),
-          perklyn_tier_price_id: price.id,
-        },
-      },
-    })
-    const { error } = await adminClient()
-      .from("business_subscriptions")
-      .update({
-        tier_id: price.tier_id,
-        tier_price_id: price.id,
-        interval: price.interval,
-        razorpay_subscription_id: razorpaySubscription.id,
-        status: "pending",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", current.id)
-    if (error) throw error
-    const profile = await kv.get(`profile:${user.id}`)
-    const { keyId } = razorpayCredentials()
-    return c.json({
-      keyId,
-      subscriptionId: razorpaySubscription.id,
-      businessName: business.name,
-      ownerName: profile?.name ?? "",
-      email: profile?.email ?? user.email ?? "",
-      phone: profile?.phone ?? "",
-      tier: {
-        name: price.subscription_tiers.name,
-        interval: price.interval,
-        amountPaise: Number(price.amount_paise),
-        currency: price.currency ?? "USD",
-      },
-    })
-  } catch (error: any) {
-    return c.json(
-      { error: error?.message ?? "Unable to start subscription checkout." },
-      400,
-    )
-  }
-})
-
-app.post(`${prefix}/subscription/checkout/confirm`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  try {
-    const body = await c.req.json()
-    const businessId = Number(body.businessId)
-    const business = await kv.get(`business:${businessId}`)
-    if (business?._ownerId !== user.id)
-      return c.json({ error: "Business was not found." }, 404)
-    const current = await ownerSubscription(user.id, businessId)
-    const subscriptionId = cleanText(body.razorpaySubscriptionId, 120)
-    const paymentId = cleanText(body.razorpayPaymentId, 120)
-    const signature = cleanText(body.razorpaySignature, 256)
-    if (!current || current.razorpay_subscription_id !== subscriptionId)
-      return c.json({ error: "Subscription checkout was not found." }, 404)
-    const { keySecret } = razorpayCredentials()
-    const expected = await hmacSha256(
-      `${paymentId}|${subscriptionId}`,
-      keySecret,
-    )
-    if (!(await secureTextEqual(signature, expected)))
-      return c.json({ error: "Payment signature verification failed." }, 403)
-    const entity = await razorpayRequest(
-      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
-    )
-    if (!["authenticated", "active"].includes(entity.status))
-      return c.json({ error: "Subscription payment is not confirmed." }, 409)
-    const { error } = await adminClient()
-      .from("business_subscriptions")
-      .update({
-        status: razorpaySubscriptionStatus(entity.status),
-        current_period_start: unixDate(entity.current_start),
-        current_period_end: unixDate(entity.current_end),
-        grace_ends_at: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", current.id)
-    if (error) throw error
-    return c.json({
-      subscription: subscriptionResponse(
-        await effectiveSubscriptionAccess(businessId),
-      ),
-    })
-  } catch (error: any) {
-    return c.json({ error: error?.message ?? "Unable to confirm payment." }, 400)
-  }
-})
-
-app.put(`${prefix}/subscription/change`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  try {
-    const body = await c.req.json()
-    const businessId = Number(body.businessId)
-    const business = await kv.get(`business:${businessId}`)
-    if (business?._ownerId !== user.id)
-      return c.json({ error: "Business was not found." }, 404)
-    const current = await ownerSubscription(user.id, businessId)
-    if (!current?.razorpay_subscription_id)
-      throw new Error("There is no active subscription to change.")
-    const price = await loadTierPrice(String(body.tierPriceId ?? ""))
-    await razorpayRequest(
-      `/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}`,
-      {
-        method: "PATCH",
-        body: {
-          plan_id: price.razorpay_plan_id,
-          schedule_change_at: "cycle_end",
-          customer_notify: 1,
-        },
-      },
-    )
-    const { error } = await adminClient()
-      .from("business_subscriptions")
-      .update({
-        pending_tier_price_id: price.id,
-        change_scheduled_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", current.id)
-    if (error) throw error
-    return c.json({ scheduled: true })
-  } catch (error: any) {
-    return c.json(
-      { error: error?.message ?? "Unable to schedule plan change." },
-      400,
-    )
-  }
-})
-
-app.post(`${prefix}/subscription/cancel`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  try {
-    const { businessId, reason = "" } = await c.req.json()
-    const business = await kv.get(`business:${Number(businessId)}`)
-    if (business?._ownerId !== user.id)
-      return c.json({ error: "Business was not found." }, 404)
-    const current = await ownerSubscription(user.id, Number(businessId))
-    if (!current?.razorpay_subscription_id)
-      throw new Error("There is no active subscription to cancel.")
-    await razorpayRequest(
-      `/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}/cancel`,
-      { method: "POST", body: { cancel_at_cycle_end: 1 } },
-    )
-    const { error } = await adminClient()
-      .from("business_subscriptions")
-      .update({
-        status: "cancel_at_period_end",
-        cancel_at_period_end: true,
-        cancellation_reason: cleanText(reason, 240),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", current.id)
-    if (error) throw error
-    return c.json({ cancelledAtPeriodEnd: true })
-  } catch (error: any) {
-    return c.json(
-      { error: error?.message ?? "Unable to cancel subscription." },
-      400,
-    )
-  }
+registerDodoRoutes(app, prefix, {
+  adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
+  effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
+  normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
+  loadTierPrice, tierResponse, safeEntitlements, background, sendWelcomeEmail,
 })
 
 app.post(`${prefix}/signup`, async (c) => {

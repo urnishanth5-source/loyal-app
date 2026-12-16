@@ -67,76 +67,15 @@ const subscriptionListPrice = (
     ? tier.listMonthlyPaise * 12
     : tier.listMonthlyPaise
 }
-type RazorpayCheckoutDetails = {
-  keyId: string
-  subscriptionId: string
-  businessName: string
-  ownerName: string
-  phone: string
-  email: string
-  tier: {
-    name: string
-    interval: string
-    amountPaise: number
-    currency: string
-  }
-}
-const openRazorpayCheckout = async (checkout: RazorpayCheckoutDetails) => {
-  if (!(window as any).Razorpay) {
-    await new Promise<void>((resolve, reject) => {
-      const existing = document.querySelector(
-        'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
-      ) as HTMLScriptElement | null
-      if (existing) {
-        existing.addEventListener("load", () => resolve(), { once: true })
-        existing.addEventListener(
-          "error",
-          () => reject(new Error("Unable to load Razorpay Checkout.")),
-          { once: true },
-        )
-        return
-      }
-      const script = document.createElement("script")
-      script.src = "https://checkout.razorpay.com/v1/checkout.js"
-      script.async = true
-      script.onload = () => resolve()
-      script.onerror = () =>
-        reject(new Error("Unable to load Razorpay Checkout."))
-      document.head.appendChild(script)
-    })
-  }
-  return new Promise<{
-    razorpay_payment_id: string
-    razorpay_subscription_id: string
-    razorpay_signature: string
-  }>((resolve, reject) => {
-    const razorpay = new (window as any).Razorpay({
-      key: checkout.keyId,
-      subscription_id: checkout.subscriptionId,
-      name: "Perklyn",
-      description: `${checkout.tier.name} · ${checkout.tier.interval}`,
-      prefill: {
-        name: checkout.ownerName,
-        email: checkout.email,
-        contact: checkout.phone,
-      },
-      notes: { business_name: checkout.businessName },
-      theme: { color: "#7b23c7" },
-      handler: resolve,
-      modal: {
-        ondismiss: () =>
-          reject(new Error("Subscription checkout was cancelled.")),
-      },
-    })
-    razorpay.on("payment.failed", (response: any) =>
-      reject(
-        new Error(
-          response?.error?.description ?? "Subscription payment failed.",
-        ),
-      ),
-    )
-    razorpay.open()
-  })
+type DodoCheckout = { attemptId: string; checkoutUrl: string }
+const paidSignupKey = "perklyn-dodo-signup-token"
+const businessCheckoutKey = (id: number) => `perklyn-dodo-business-${id}`
+const dodoReturnFlow = () => new URLSearchParams(window.location.search).get("dodo_return")
+const clearDodoReturn = () => {
+  const url = new URL(window.location.href)
+  url.searchParams.delete("dodo_return")
+  for (const key of ["payment_id", "subscription_id", "status", "session_id"]) url.searchParams.delete(key)
+  window.history.replaceState(window.history.state, "", url)
 }
 
 type Profile = {
@@ -168,10 +107,13 @@ type BusinessSubscription = {
   currentPeriodEnd?: string | null
   graceEndsAt?: string | null
   cancelAtPeriodEnd?: boolean
+  pendingTierPriceId?: string | null
   amountPaise?: number
   currency?: string
   tierPriceId?: string
   accessOverride?: string
+  hasDodoBilling?: boolean
+  canStartCheckout?: boolean
 }
 
 type Business = {
@@ -1241,8 +1183,8 @@ function SignIn({
     },
   ) => Promise<{ ok: boolean; message?: string }>
 }) {
-  const [role, setRole] = useState<Role | null>(null)
-  const [showSignup, setShowSignup] = useState(false)
+  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" ? "business" : null)
+  const [showSignup, setShowSignup] = useState(() => dodoReturnFlow() === "signup")
   const [showRecovery, setShowRecovery] = useState(false)
   const [authorizationCode, setAuthorizationCode] = useState("")
   const [authorizationError, setAuthorizationError] = useState("")
@@ -1274,7 +1216,7 @@ function SignIn({
         setSubscriptionTiers(tiers)
         const firstPrice = tiers.flatMap((tier) => tier.prices)[0]
         setSelectedTierPriceId(firstPrice?.id ?? "")
-        setSignupMethod(firstPrice ? "subscription" : "code")
+        setSignupMethod(firstPrice || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
       })
       .catch((error) =>
         setAuthMessage(
@@ -1285,38 +1227,56 @@ function SignIn({
       )
       .finally(() => setTiersLoading(false))
   }, [role, showSignup])
-  useEffect(() => {
-    if (role !== "business" || !showSignup) return
-    const token = sessionStorage.getItem("perklyn-paid-signup-token")
-    if (!token) return
-    apiRequest<{
-      pending: {
-        businessName: string
-        ownerName: string
-        email: string
-        phone: string
-        paymentStatus: string
-        consumed: boolean
+  const [pendingDodoUrl, setPendingDodoUrl] = useState("")
+  const [checkingDodo, setCheckingDodo] = useState(false)
+  const [hasPendingDodo, setHasPendingDodo] = useState(() => Boolean(sessionStorage.getItem(paidSignupKey)))
+  const refreshSignup = async () => {
+    const token = sessionStorage.getItem(paidSignupKey)
+    if (!token) return false
+    setCheckingDodo(true)
+    try {
+      const pending = await apiRequest<{
+        status: string; checkoutUrl?: string; ownerName?: string; businessName?: string; email?: string; phone?: string
+      }>("/business-signup/status", { method: "POST", body: JSON.stringify({ token }) })
+      setPendingDodoUrl(pending.checkoutUrl ?? "")
+      if (pending.status === "paid") {
+        setAccountName(pending.ownerName ?? "")
+        setBusinessName(pending.businessName ?? "")
+        setEmail(pending.email ?? "")
+        setPhone(`+${pending.phone}`)
+        setSignupMethod("subscription")
+        setPaidSignupResumeToken(token)
+        setAuthMessage("Payment confirmed. Set or re-enter your password to finish creating the account.")
+      } else if (pending.status === "failed" || pending.status === "consumed") {
+        sessionStorage.removeItem(paidSignupKey)
+        setHasPendingDodo(false)
+        setAuthMessage(pending.status === "failed" ? "The checkout is closed. You can start a new one." : "This signup is complete. Sign in to continue.")
+      } else {
+        setAuthMessage(pending.status === "retry_payment"
+          ? "Payment didn’t go through. Resume the existing Dodo checkout to try again."
+          : "Dodo hasn't confirmed payment yet. Check the status again or return to your existing checkout.")
+        return pending.status !== "retry_payment"
       }
-    }>(`/business-signup/pending/${encodeURIComponent(token)}`)
-      .then(({ pending }) => {
-        if (pending.consumed) {
-          sessionStorage.removeItem("perklyn-paid-signup-token")
-          return
-        }
-        if (pending.paymentStatus === "paid") {
-          setAccountName(pending.ownerName)
-          setBusinessName(pending.businessName)
-          setEmail(pending.email)
-          setPhone(`+${pending.phone}`)
-          setSignupMethod("subscription")
-          setPaidSignupResumeToken(token)
-          setAuthMessage(
-            "Payment received. Re-enter your password to finish creating the account.",
-          )
-        }
-      })
-      .catch(() => undefined)
+      return false
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : "Unable to check payment. If you already paid, do not pay again; contact support with your receipt.")
+      return false
+    } finally { setCheckingDodo(false) }
+  }
+  useEffect(() => {
+    if (dodoReturnFlow() === "signup" && !sessionStorage.getItem(paidSignupKey))
+      setAuthMessage("This tab cannot find your checkout. If you paid, contact support with your Dodo receipt before paying again.")
+  }, [])
+  useEffect(() => {
+    if (role !== "business" || !showSignup || !sessionStorage.getItem(paidSignupKey)) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async (index: number) => {
+      if (await refreshSignup() && active && index < 2)
+        timer = setTimeout(() => void poll(index + 1), 2500 * (index + 1))
+    }
+    void poll(0)
+    return () => { active = false; clearTimeout(timer) }
   }, [role, showSignup])
 
   const submit = async (event: FormEvent) => {
@@ -1339,7 +1299,9 @@ function SignIn({
               password,
             }),
           })
-          sessionStorage.removeItem("perklyn-paid-signup-token")
+          sessionStorage.removeItem(paidSignupKey)
+          setHasPendingDodo(false)
+          clearDodoReturn()
           setPaidSignupResumeToken("")
           const result = await onEnter(role, false, {
             name: accountName.trim(),
@@ -1355,55 +1317,19 @@ function SignIn({
             )
           return
         }
+        if (hasPendingDodo) {
+          await refreshSignup()
+          return
+        }
         if (!selectedTierPriceId)
           throw new Error("Choose a subscription plan.")
-        const checkout = await apiRequest<{
-          token: string
-          keyId: string
-          subscriptionId: string
-          businessName: string
-          ownerName: string
-          phone: string
-          email: string
-          tier: {
-            name: string
-            interval: string
-            amountPaise: number
-            currency: string
-          }
-        }>("/business-signup/preflight", {
+        const checkout = await apiRequest<DodoCheckout & { token: string }>("/business-signup/preflight", {
           method: "POST",
-          body: JSON.stringify({
-            name: accountName.trim(),
-            businessName: businessName.trim(),
-            phone,
-            email: email.trim(),
-            tierPriceId: selectedTierPriceId,
-          }),
+          body: JSON.stringify({ name: accountName.trim(), businessName: businessName.trim(), phone,
+            email: email.trim(), tierPriceId: selectedTierPriceId }),
         })
-        sessionStorage.setItem("perklyn-paid-signup-token", checkout.token)
-        const payment = await openRazorpayCheckout(checkout)
-        await apiRequest("/business-signup/complete", {
-          method: "POST",
-          body: JSON.stringify({
-            token: checkout.token,
-            password,
-            razorpayPaymentId: payment.razorpay_payment_id,
-            razorpaySubscriptionId: payment.razorpay_subscription_id,
-            razorpaySignature: payment.razorpay_signature,
-          }),
-        })
-        sessionStorage.removeItem("perklyn-paid-signup-token")
-        const result = await onEnter(role, false, {
-          name: accountName.trim(),
-          businessName: businessName.trim(),
-          phone,
-          email: email.trim(),
-          password,
-          authorizationCode: "",
-        })
-        if (!result.ok)
-          setAuthMessage(result.message ?? "Unable to sign in after payment.")
+        sessionStorage.setItem(paidSignupKey, checkout.token)
+        window.location.assign(checkout.checkoutUrl)
         return
       }
       const result = await onEnter(role, showSignup, {
@@ -1831,10 +1757,10 @@ function SignIn({
                 )}
                 <label className="field-label">
                   Phone number
-                  <PhoneField
+                  {paidSignupResumeToken ? <input className="field" value={phone} readOnly /> : <PhoneField
                     key={role}
                     onChange={setPhone}
-                  />
+                  />}
                 </label>
                 {showSignup && (
                   <label className="field-label">
@@ -1845,15 +1771,16 @@ function SignIn({
                       type="email"
                       autoComplete="email"
                       value={email}
+                      readOnly={Boolean(paidSignupResumeToken)}
                       onChange={(event) => setEmail(event.target.value)}
-                      placeholder="Used only for account recovery"
+                      placeholder="you@example.com"
                     />
                     <span className="field-help">
                       No verification is required to create your account.
                     </span>
                   </label>
                 )}
-                <label className="field-label">
+                {(!showSignup || role !== "business" || signupMethod === "code" || paidSignupResumeToken) && <label className="field-label">
                   Password
                   <div className="password-field">
                     <input
@@ -1883,10 +1810,27 @@ function SignIn({
                       <span>{showPassword ? "Hide" : "Show"}</span>
                     </button>
                   </div>
-                </label>
+                </label>}
                 {showSignup && role === "business" && (
                   <div className="subscription-signup">
-                    {subscriptionTiers.length > 0 && (
+                    {signupMethod === "subscription" && (
+                      <p className="subscription-signup-note">
+                        Secure checkout by Dodo Payments. Any applicable tax is shown before payment.
+                      </p>
+                    )}
+                    {hasPendingDodo && !paidSignupResumeToken && (
+                      <div className="grid gap-2">
+                        <Button type="button" variant="secondary" disabled={checkingDodo} onClick={() => void refreshSignup()}>
+                          {checkingDodo ? "Checking payment…" : "Check payment status"}
+                        </Button>
+                        {pendingDodoUrl && (
+                          <Button type="button" variant="secondary" onClick={() => window.location.assign(pendingDodoUrl)}>
+                            Resume Dodo checkout
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {subscriptionTiers.length > 0 && !paidSignupResumeToken && (
                       <div className="subscription-signup-methods">
                         <button
                           type="button"
@@ -2039,7 +1983,7 @@ function SignIn({
                   </div>
                 )}
                 <Button
-                  disabled={submitting}
+                  disabled={submitting || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingDodo && !paidSignupResumeToken)}
                   type="submit"
                   className={`w-full justify-center py-4 ${
                     showSignup ? "" : "auth-signin-button"
@@ -2050,7 +1994,7 @@ function SignIn({
                     : showSignup
                       ? role === "business" &&
                         signupMethod === "subscription"
-                        ? "Subscribe and create business account"
+                        ? paidSignupResumeToken ? "Finish creating account" : "Continue to Dodo Payments"
                         : `Create ${role} account`
                       : `Sign in as ${role}`}{" "}
                   {!submitting && <Icon name="arrow" size={18} />}
@@ -2338,6 +2282,15 @@ function BusinessSubscriptionDialog({
   const [selectedPriceId, setSelectedPriceId] = useState("")
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(true)
+  const [pendingCheckout, setPendingCheckout] = useState(() => Boolean(sessionStorage.getItem(businessCheckoutKey(merchant.id))))
+  const [resumeUrl, setResumeUrl] = useState("")
+  const [checkingPayment, setCheckingPayment] = useState(false)
+  const closeSubscriptionButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const opener = document.activeElement
+    closeSubscriptionButton.current?.focus()
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus() }
+  }, [])
   const load = async () => {
     setBusy(true)
     try {
@@ -2349,10 +2302,9 @@ function BusinessSubscriptionDialog({
       ])
       setSubscription(current.subscription)
       setTiers(available.tiers)
+      const prices = available.tiers.flatMap((tier) => tier.prices)
       setSelectedPriceId(
-        current.subscription.tierPriceId ??
-          available.tiers.flatMap((tier) => tier.prices)[0]?.id ??
-          "",
+        prices.find((price) => price.id === current.subscription.tierPriceId)?.id ?? prices[0]?.id ?? "",
       )
       setMessage("")
     } catch (error) {
@@ -2369,7 +2321,50 @@ function BusinessSubscriptionDialog({
     load()
   }, [merchant.id])
 
+  const refreshCheckout = async () => {
+    const attemptId = sessionStorage.getItem(businessCheckoutKey(merchant.id))
+    if (!attemptId) return false
+    setCheckingPayment(true)
+    try {
+      const result = await apiRequest<{ status: string; checkoutUrl?: string }>(
+        "/subscription/checkout/confirm",
+        { method: "POST", body: JSON.stringify({ businessId: merchant.id, attemptId }) },
+      )
+      setResumeUrl(result.checkoutUrl ?? "")
+      if (result.status === "consumed" || result.status === "failed") {
+        sessionStorage.removeItem(businessCheckoutKey(merchant.id))
+        setPendingCheckout(false)
+        clearDodoReturn()
+        await load()
+        if (result.status === "consumed") onChanged()
+        setMessage(result.status === "consumed" ? "Subscription activated." : "Checkout closed. You can start a new payment.")
+        return false
+      }
+      setMessage(result.status === "retry_payment"
+        ? "Payment didn’t go through. Resume your existing Dodo checkout to try again."
+        : "Waiting for Dodo to confirm payment. You can check again without paying twice.")
+      return result.status !== "retry_payment"
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to check payment. Contact support if you already paid.")
+      return false
+    } finally { setCheckingPayment(false) }
+  }
+
+  useEffect(() => {
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    if (!busy && pendingCheckout) {
+      const poll = async (index: number) => {
+        if (await refreshCheckout() && active && index < 2)
+          timer = setTimeout(() => void poll(index + 1), 2500 * (index + 1))
+      }
+      void poll(0)
+    }
+    return () => { active = false; clearTimeout(timer) }
+  }, [merchant.id, busy, pendingCheckout])
+
   const subscribe = async () => {
+    if (pendingCheckout) return
     if (!selectedPriceId) {
       setMessage("Choose a subscription tier.")
       return
@@ -2377,33 +2372,28 @@ function BusinessSubscriptionDialog({
     setBusy(true)
     setMessage("")
     try {
-      const checkout = await apiRequest<RazorpayCheckoutDetails>(
-        "/subscription/checkout",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            businessId: merchant.id,
-            tierPriceId: selectedPriceId,
-          }),
-        },
-      )
-      const payment = await openRazorpayCheckout(checkout)
-      await apiRequest("/subscription/checkout/confirm", {
-        method: "POST",
-        body: JSON.stringify({
-          businessId: merchant.id,
-          razorpayPaymentId: payment.razorpay_payment_id,
-          razorpaySubscriptionId: payment.razorpay_subscription_id,
-          razorpaySignature: payment.razorpay_signature,
-        }),
+      const checkout = await apiRequest<DodoCheckout>("/subscription/checkout", {
+        method: "POST", body: JSON.stringify({ businessId: merchant.id, tierPriceId: selectedPriceId }),
       })
-      await load()
-      onChanged()
-      setMessage("Subscription activated successfully.")
+      sessionStorage.setItem(businessCheckoutKey(merchant.id), checkout.attemptId)
+      window.location.assign(checkout.checkoutUrl)
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to activate subscription.",
       )
+      setBusy(false)
+    }
+  }
+
+  const openBillingPortal = async () => {
+    setBusy(true)
+    try {
+      const result = await apiRequest<{ url: string }>("/subscription/portal", {
+        method: "POST", body: JSON.stringify({ businessId: merchant.id }),
+      })
+      window.location.assign(result.url)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to open Dodo billing.")
       setBusy(false)
     }
   }
@@ -2460,19 +2450,38 @@ function BusinessSubscriptionDialog({
     <div className="modal-backdrop card-editor-backdrop" onMouseDown={onClose}>
       <section
         className="settings-dialog business-subscription-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="business-subscription-title"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onClose()
+          if (event.key !== "Tab") return
+          const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+            "button:not([disabled]), select:not([disabled]), a[href]",
+          )).filter((element) => element.getClientRects().length > 0)
+          const first = controls[0]
+          const last = controls[controls.length - 1]
+          if (event.shiftKey && document.activeElement === first && last) {
+            event.preventDefault()
+            last.focus()
+          } else if (!event.shiftKey && document.activeElement === last && first) {
+            event.preventDefault()
+            first.focus()
+          }
+        }}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between">
           <div>
             <div className="page-kicker">Business subscription</div>
-            <div className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
+            <div id="business-subscription-title" className="mt-2 text-2xl font-extrabold tracking-[-.04em] text-[#3b1765]">
               Plan and billing
             </div>
             <p className="mt-2 text-sm text-[#84768c]">
               Manage access, renewal, and your published Perklyn tier.
             </p>
           </div>
-          <button className="icon-button" onClick={onClose}>
+          <button ref={closeSubscriptionButton} className="icon-button min-h-11 min-w-11" aria-label="Close plan and billing" onClick={onClose}>
             ×
           </button>
         </div>
@@ -2505,6 +2514,12 @@ function BusinessSubscriptionDialog({
                         : subscription?.reason || "Choose a plan to continue."}
               </small>
             </div>
+            {subscription?.pendingTierPriceId && !subscription.cancelAtPeriodEnd && (
+              <p className="subscription-dialog-message">A plan change is scheduled for the next renewal.</p>
+            )}
+            {!pendingCheckout && subscription?.canStartCheckout && !tiers.length && (
+              <p className="subscription-dialog-message">Online checkout is unavailable right now. Contact Perklyn support for help.</p>
+            )}
             {!subscription?.exempt && tiers.length > 0 && (
               <label className="field-label subscription-plan-select">
                 Choose plan
@@ -2531,20 +2546,31 @@ function BusinessSubscriptionDialog({
                 </select>
               </label>
             )}
-            {message && <div className="subscription-dialog-message">{message}</div>}
+            {message && <div className="subscription-dialog-message" role="status">{message}</div>}
             <div className="subscription-dialog-actions">
-              {!subscription?.exempt && !subscription?.effectiveAccess && (
-                <Button disabled={busy} onClick={subscribe}>
-                  Subscribe and restore access
+              {pendingCheckout && (
+                <Button variant="secondary" disabled={busy || checkingPayment} onClick={() => void refreshCheckout()}>
+                  {checkingPayment ? "Checking payment…" : "Check payment status"}
                 </Button>
               )}
-              {!subscription?.exempt &&
-                subscription?.effectiveAccess &&
+              {resumeUrl && pendingCheckout && (
+                <Button variant="secondary" onClick={() => window.location.assign(resumeUrl)}>Resume Dodo checkout</Button>
+              )}
+              {!pendingCheckout && subscription?.canStartCheckout && tiers.length > 0 && (
+                <Button disabled={busy || !selectedPriceId || tiers.length === 0} onClick={subscribe}>
+                  Continue to Dodo Payments
+                </Button>
+              )}
+              {subscription?.hasDodoBilling && (
+                <Button variant="secondary" disabled={busy} onClick={openBillingPortal}>Manage payments and receipts</Button>
+              )}
+              {subscription?.hasDodoBilling &&
+                subscription?.status === "active" &&
                 !subscription?.cancelAtPeriodEnd && (
                   <>
                     <Button
                       variant="secondary"
-                      disabled={busy || selectedPriceId === subscription.tierPriceId}
+                      disabled={busy || !selectedPriceId || tiers.length === 0 || selectedPriceId === subscription.tierPriceId}
                       onClick={scheduleChange}
                     >
                       Change next renewal
@@ -4756,7 +4782,7 @@ function BusinessDashboard({
   const [showRewards, setShowRewards] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showQr, setShowQr] = useState(false)
-  const [showSettings, setShowSettings] = useState(false)
+  const [showSettings, setShowSettings] = useState(() => dodoReturnFlow() === "subscription")
   const [showVerify, setShowVerify] = useState(false)
   const [showBroadcast, setShowBroadcast] = useState(false)
   const [showBeaconNotification, setShowBeaconNotification] = useState(false)

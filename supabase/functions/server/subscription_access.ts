@@ -47,10 +47,11 @@ export const resolveSubscriptionAccess = (
   const periodEnds = subscription.current_period_end
     ? new Date(subscription.current_period_end).getTime()
     : 0
+  const hasPaidPeriod = !subscription.dodo_subscription_id || periodEnds > now
   let active =
     !subscription.payment_required ||
     subscription.status === "exempt" ||
-    ["authenticated", "active"].includes(subscription.status) ||
+    (["authenticated", "active"].includes(subscription.status) && hasPaidPeriod) ||
     (subscription.status === "past_due" && graceEnds > now) ||
     (subscription.status === "halted" && graceEnds > now) ||
     (subscription.status === "pending" && graceEnds > now) ||
