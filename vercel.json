@@ -40,6 +40,10 @@
   ],
   "rewrites": [
     {
+      "source": "/pricing",
+      "destination": "/index.html"
+    },
+    {
       "source": "/dowload",
       "destination": "/index.html"
     },

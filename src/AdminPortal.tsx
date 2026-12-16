@@ -26,35 +26,6 @@ type AdminBusiness = {
   }
 }
 
-type AdminTier = {
-  id: string
-  name: string
-  slug: string
-  description: string
-  entitlements: string[]
-  published: boolean
-  archivedAt?: string | null
-  draftMonthlyPaise?: number | null
-  draftAnnualPaise?: number | null
-  listMonthlyPaise?: number | null
-  discountPercent?: number
-  annualBillingMonths?: number
-  prices: {
-    id: string
-    interval: "monthly" | "annual"
-    amountPaise: number
-    currency: string
-    dodoProductId?: string
-  }[]
-}
-
-const formatTierPrice = (minorUnits: number, currency = "USD") =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 2,
-  }).format(minorUnits / 100)
-
 type AdminCustomer = {
   id: string
   name: string
@@ -107,15 +78,14 @@ export default function AdminPortal() {
   const [password, setPassword] = useState("")
   const [businesses, setBusinesses] = useState<AdminBusiness[]>([])
   const [customers, setCustomers] = useState<AdminCustomer[]>([])
-  const [tiers, setTiers] = useState<AdminTier[]>([])
-  const [view, setView] = useState<"businesses" | "customers" | "tiers">(
+  const [view, setView] = useState<"businesses" | "customers" | "payments">(
     "businesses",
   )
   const [query, setQuery] = useState("")
   const [message, setMessage] = useState("")
   const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
   const [testingDodo, setTestingDodo] = useState(false)
-  const [productDrafts, setProductDrafts] = useState<Record<string, string>>({})
+  const [syncingDodo, setSyncingDodo] = useState(false)
   const [loading, setLoading] = useState(
     Boolean(sessionStorage.getItem(sessionKey)),
   )
@@ -133,26 +103,15 @@ export default function AdminPortal() {
   const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(
     null,
   )
-  const [tierDraft, setTierDraft] = useState({
-    id: "",
-    name: "",
-    description: "",
-    entitlements: ["loyalty"] as string[],
-    monthly: "",
-    annual: "",
-  })
-
   const loadAdminData = async () => {
     setLoading(true)
     try {
-      const [businessResult, customerResult, tierResult] = await Promise.all([
+      const [businessResult, customerResult] = await Promise.all([
         adminRequest<{ businesses: AdminBusiness[] }>("/admin/businesses"),
         adminRequest<{ customers: AdminCustomer[] }>("/admin/customers"),
-        adminRequest<{ tiers: AdminTier[] }>("/admin/subscription-tiers"),
       ])
       setBusinesses(businessResult.businesses)
       setCustomers(customerResult.customers)
-      setTiers(tierResult.tiers)
       setAuthenticated(true)
       setMessage("")
     } catch (error) {
@@ -181,6 +140,20 @@ export default function AdminPortal() {
       })
     } finally {
       setTestingDodo(false)
+    }
+  }
+
+  const syncDodoProducts = async () => {
+    setSyncingDodo(true)
+    setMessage("")
+    try {
+      const result = await adminRequest<{ linked: number }>("/admin/dodo-products/sync", { method: "POST" })
+      await testDodoConnection()
+      setMessage(`${result.linked} Dodo products linked to the fixed site pricing.`)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to link the Dodo products.")
+    } finally {
+      setSyncingDodo(false)
     }
   }
 
@@ -428,111 +401,6 @@ export default function AdminPortal() {
       )
     } finally {
       setUpdatingId(null)
-    }
-  }
-
-  const resetTierDraft = () =>
-    setTierDraft({
-      id: "",
-      name: "",
-      description: "",
-      entitlements: ["loyalty"],
-      monthly: "",
-      annual: "",
-    })
-
-  const saveTier = async (event: FormEvent) => {
-    event.preventDefault()
-    setLoading(true)
-    try {
-      const path = tierDraft.id
-        ? `/admin/subscription-tiers/${tierDraft.id}`
-        : "/admin/subscription-tiers"
-      await adminRequest(path, {
-        method: tierDraft.id ? "PUT" : "POST",
-        body: JSON.stringify({
-          name: tierDraft.name,
-          description: tierDraft.description,
-          entitlements: tierDraft.entitlements,
-          monthlyPaise: tierDraft.monthly
-            ? Math.round(Number(tierDraft.monthly) * 100)
-            : null,
-          annualPaise: tierDraft.annual
-            ? Math.round(Number(tierDraft.annual) * 100)
-            : null,
-        }),
-      })
-      resetTierDraft()
-      await loadAdminData()
-      setMessage("Subscription tier saved as a draft.")
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to save tier.",
-      )
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const productFor = (tier: AdminTier, interval: "monthly" | "annual") =>
-    productDrafts[`${tier.id}:${interval}`] ?? tier.prices.find((price) => price.interval === interval)?.dodoProductId ?? ""
-
-  const publishTier = async (tier: AdminTier) => {
-    if (
-      !window.confirm(
-        `Publish ${tier.name} with the matching Dodo products for this environment?`,
-      )
-    )
-      return
-    setLoading(true)
-    try {
-      await adminRequest(`/admin/subscription-tiers/${tier.id}/publish`, {
-        method: "POST",
-        body: JSON.stringify({
-          monthlyProductId: productFor(tier, "monthly"),
-          annualProductId: productFor(tier, "annual"),
-        }),
-      })
-      await loadAdminData()
-      setMessage(`${tier.name} is now available during business signup.`)
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to publish tier.",
-      )
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const editTier = (tier: AdminTier) =>
-    setTierDraft({
-      id: tier.id,
-      name: tier.name,
-      description: tier.description,
-      entitlements: tier.entitlements,
-      monthly: tier.draftMonthlyPaise
-        ? String(tier.draftMonthlyPaise / 100)
-        : "",
-      annual: tier.draftAnnualPaise
-        ? String(tier.draftAnnualPaise / 100)
-        : "",
-    })
-
-  const archiveTier = async (tier: AdminTier) => {
-    if (!window.confirm(`Archive ${tier.name} for future signups?`)) return
-    setLoading(true)
-    try {
-      await adminRequest(`/admin/subscription-tiers/${tier.id}/archive`, {
-        method: "POST",
-      })
-      await loadAdminData()
-      setMessage(`${tier.name} was archived. Existing subscribers are unchanged.`)
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to archive tier.",
-      )
-    } finally {
-      setLoading(false)
     }
   }
 
@@ -793,13 +661,13 @@ export default function AdminPortal() {
             Customer accounts
           </button>
           <button
-            className={view === "tiers" ? "active" : ""}
+            className={view === "payments" ? "active" : ""}
             onClick={() => {
-              setView("tiers")
+              setView("payments")
               setQuery("")
             }}
           >
-            Pricing tiers
+            Payments
           </button>
         </nav>
         <div className="admin-title-row">
@@ -816,14 +684,14 @@ export default function AdminPortal() {
                 ? "Monthly subscriptions"
                 : view === "customers"
                   ? "Customer accounts"
-                  : "Pricing tiers"}
+                  : "Payments"}
             </h1>
             <p>
               {view === "businesses"
                 ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
                 : view === "customers"
                   ? "Review account age and the number of days since each customer last logged in."
-                  : "Connect monthly and annual USD plans to matching Dodo products."}
+                  : "Check the Dodo connection and link products for the fixed public plans."}
             </p>
           </div>
           <div className="admin-summary">
@@ -860,18 +728,14 @@ export default function AdminPortal() {
             ) : (
               <>
                 <span>
-                  <b>{tiers.length}</b>
-                  Total tiers
-                </span>
-                <span>
-                  <b>{tiers.filter((tier) => tier.published).length}</b>
-                  Published
+                  <b>{dodoDiagnostic?.mappedCount ?? "—"}</b>
+                  Linked products
                 </span>
               </>
             )}
           </div>
         </div>
-        {view !== "tiers" && <div className="admin-toolbar">
+        {view !== "payments" && <div className="admin-toolbar">
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -889,7 +753,7 @@ export default function AdminPortal() {
           </span>
         </div>}
         {message && <div className="admin-message">{message}</div>}
-        {view === "tiers" ? (
+        {view === "payments" ? (
           <>
             <section
               className={`admin-payment-diagnostic ${
@@ -912,7 +776,7 @@ export default function AdminPortal() {
                 {dodoDiagnostic && (
                   <div role="status" className="grid gap-2">
                     <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · Checkout {dodoDiagnostic.checkoutEnabled ? "enabled" : "disabled"} · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
-                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} mapped products · ${dodoDiagnostic.unmappedCount ?? 0} published prices missing a mapping`}</small>
+                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} linked products · ${dodoDiagnostic.unmappedCount ?? 0} fixed prices missing a product`}</small>
                     {dodoDiagnostic.failedEvents?.map((event) => (
                       <small key={event.event_id}>Webhook awaiting review: {event.event_type} · {event.event_id}</small>
                     ))}
@@ -925,197 +789,16 @@ export default function AdminPortal() {
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={testingDodo}
-                onClick={testDodoConnection}
-              >
-                {testingDodo ? "Testing…" : "Test connection"}
-              </button>
-            </section>
-            <div className="admin-tier-layout">
-            <form className="admin-tier-editor" onSubmit={saveTier}>
-              <div>
-                <span>{tierDraft.id ? "Edit pricing tier" : "New pricing tier"}</span>
-                <b>Plan configuration</b>
-              </div>
-              <label>
-                Tier name
-                <input
-                  required
-                  value={tierDraft.name}
-                  onChange={(event) =>
-                    setTierDraft({ ...tierDraft, name: event.target.value })
-                  }
-                  placeholder="e.g. Growth"
-                />
-              </label>
-              <label>
-                Description
-                <textarea
-                  value={tierDraft.description}
-                  onChange={(event) =>
-                    setTierDraft({
-                      ...tierDraft,
-                      description: event.target.value,
-                    })
-                  }
-                  placeholder="Who this tier is for"
-                />
-              </label>
-              <fieldset>
-                <legend>Included features</legend>
-                {[
-                  ["loyalty", "Loyalty and customers"],
-                  ["billing", "Billing / POS"],
-                  ["accounts", "Accounts"],
-                  ["nfc", "NFC points"],
-                  ["rfid", "RFID cards"],
-                  ["broadcast", "Customer broadcasts"],
-                ].map(([value, label]) => (
-                  <label key={value}>
-                    <input
-                      type="checkbox"
-                      checked={tierDraft.entitlements.includes(value)}
-                      onChange={(event) =>
-                        setTierDraft({
-                          ...tierDraft,
-                          entitlements: event.target.checked
-                            ? [...tierDraft.entitlements, value]
-                            : tierDraft.entitlements.filter(
-                                (item) => item !== value,
-                              ),
-                        })
-                      }
-                    />
-                    {label}
-                  </label>
-                ))}
-              </fieldset>
-              <div className="admin-tier-prices">
-                <label>
-                  Monthly plan price $
-                  <input
-                    type="number"
-                    min=".01"
-                    step=".01"
-                    value={tierDraft.monthly}
-                    onChange={(event) =>
-                      setTierDraft({
-                        ...tierDraft,
-                        monthly: event.target.value,
-                      })
-                    }
-                  />
-                </label>
-                <label>
-                  Annual plan price $
-                  <input
-                    type="number"
-                    min=".01"
-                    step=".01"
-                    value={tierDraft.annual}
-                    onChange={(event) =>
-                      setTierDraft({
-                        ...tierDraft,
-                        annual: event.target.value,
-                      })
-                    }
-                  />
-                </label>
-              </div>
-              <small>
-                Use matching recurring USD products from the Dodo Dashboard.
-                Dodo shows any applicable tax at checkout. Use a new Dodo product
-                for a new price; existing subscribers keep their old price.
-              </small>
-              <div className="admin-tier-actions">
-                <button disabled={loading} type="submit">
-                  {tierDraft.id ? "Save new version" : "Save draft"}
+              <div className="flex! flex-wrap gap-2!">
+                <button type="button" disabled={testingDodo || syncingDodo} onClick={testDodoConnection}>
+                  {testingDodo && !syncingDodo ? "Testing…" : "Test connection"}
                 </button>
-                {tierDraft.id && (
-                  <button type="button" onClick={resetTierDraft}>
-                    Cancel edit
-                  </button>
-                )}
+                <button type="button" disabled={testingDodo || syncingDodo} onClick={syncDodoProducts}>
+                  {syncingDodo ? "Linking products…" : "Link Dodo products"}
+                </button>
               </div>
-            </form>
-            <div className="admin-tier-list">
-              {tiers.map((tier) => (
-                <article key={tier.id}>
-                  <div>
-                    <span>{tier.published ? "Published" : "Draft"}</span>
-                    <b>{tier.name}</b>
-                    <small>{tier.description || "No description"}</small>
-                  </div>
-                  <p>{tier.entitlements.join(" · ")}</p>
-                  {Boolean(tier.discountPercent) && (
-                    <p className="admin-tier-offer">
-                      <strong>{tier.discountPercent}% off</strong>
-                      {tier.listMonthlyPaise
-                        ? ` ${formatTierPrice(tier.listMonthlyPaise)} monthly list price`
-                        : ""}
-                      {tier.annualBillingMonths === 10
-                        ? " · Annual billing charges 10 months and includes 2 months free"
-                        : ""}
-                    </p>
-                  )}
-                  <div className="admin-tier-price-list">
-                    {tier.prices.length > 0
-                      ? tier.prices.map((price) => (
-                          <span key={price.id}>
-                            {formatTierPrice(
-                              price.amountPaise,
-                              price.currency,
-                            )}{" "}
-                            / {price.interval}
-                          </span>
-                        ))
-                      : "No published prices"}
-                  </div>
-                  <div className="grid gap-3">
-                    {(["monthly", "annual"] as const).map((interval) => (
-                      (interval === "monthly" ? tier.draftMonthlyPaise : tier.draftAnnualPaise) ? (
-                        <label key={interval} className="grid gap-1 text-sm">
-                          {interval === "monthly" ? "Monthly" : "Annual"} Dodo product ID
-                          <input className="field min-h-11" value={productFor(tier, interval)} placeholder="pdt_…"
-                            onChange={(event) => setProductDrafts((drafts) => ({ ...drafts, [`${tier.id}:${interval}`]: event.target.value }))}
-                          />
-                        </label>
-                      ) : null
-                    ))}
-                  </div>
-                  <div className="admin-tier-actions">
-                    <button type="button" onClick={() => editTier(tier)}>
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loading || Boolean(tier.draftMonthlyPaise && !productFor(tier, "monthly").trim()) ||
-                        Boolean(tier.draftAnnualPaise && !productFor(tier, "annual").trim())}
-                      onClick={() => publishTier(tier)}
-                    >
-                      {tier.published ? "Publish new prices" : "Publish"}
-                    </button>
-                    {!tier.archivedAt && (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => archiveTier(tier)}
-                      >
-                        Archive
-                      </button>
-                    )}
-                  </div>
-                </article>
-              ))}
-              {tiers.length === 0 && (
-                <div className="admin-empty">
-                  Create a draft tier to enable paid business signup.
-                </div>
-              )}
-            </div>
-          </div>
+            </section>
+            <a href="/pricing" className="inline-flex min-h-11 items-center rounded px-2 text-sm font-bold text-white underline focus-visible:outline-2">View public pricing</a>
           </>
         ) : view === "businesses" ? (
           <div className="admin-business-list">

@@ -1,6 +1,7 @@
 import { dodoSnapshot, isInitialDodoPayment, paidDodoPeriod, providerUrl, validateDodoProduct, verifyDodoWebhook } from "./dodo.ts"
 import { Hono } from "npm:hono@4.13.14"
 import { registerDodoRoutes } from "./dodo_routes.ts"
+import { matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
 
 const assert = (value: unknown, message = "Expected truthy value") => {
   if (!value) throw new Error(message)
@@ -25,6 +26,16 @@ Deno.test("Dodo products must map to the exact USD amount and cadence", () => {
   rejects(() => validateDodoProduct(product, "pdt_1", "annual", 1000))
   rejects(() => validateDodoProduct(product, "pdt_1", "monthly", 999))
   rejects(() => validateDodoProduct({ ...product, price: { ...product.price, trial_period_days: 7 } }, "pdt_1", "monthly", 1000))
+})
+
+Deno.test("Only the fixed public prices are accepted for new checkout", () => {
+  for (const plan of subscriptionCatalog) {
+    assert(matchesCatalogPrice(plan.slug, "monthly", "USD", plan.monthly))
+    assert(matchesCatalogPrice(plan.slug, "annual", "USD", plan.annual))
+    assert(!matchesCatalogPrice(plan.slug, "annual", "USD", plan.monthly))
+  }
+  assert(!matchesCatalogPrice("pro", "monthly", "INR", 2500))
+  assert(!matchesCatalogPrice("custom", "monthly", "USD", 1000))
 })
 
 Deno.test("Dodo initial access requires the paid checkout, intended product and active subscription", () => {
@@ -91,4 +102,6 @@ Deno.test("Subscription management requires an owner; diagnostics require an adm
   assert((await post("/test/subscription/checkout/confirm")).status === 404)
   assert((await post("/test/subscription/cancel")).status === 404)
   assert((await app.request("/test/admin/dodo-status")).status === 401)
+  assert((await post("/test/admin/dodo-products/sync")).status === 401)
+  assert((await post("/test/admin/subscription-tiers")).status === 404)
 })

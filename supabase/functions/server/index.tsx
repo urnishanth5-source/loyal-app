@@ -5,6 +5,7 @@ import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
 import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
+import { catalogPlan, matchesCatalogPrice } from "./subscription_catalog.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -1139,28 +1140,16 @@ const tierResponse = (tier: any, prices: any[] = []) => ({
   slug: tier.slug,
   description: tier.description ?? "",
   entitlements: safeEntitlements(tier.entitlements),
-  published: Boolean(tier.published),
-  archivedAt: tier.archived_at ?? null,
-  draftMonthlyPaise:
-    tier.draft_monthly_paise == null
-      ? null
-      : Number(tier.draft_monthly_paise),
-  draftAnnualPaise:
-    tier.draft_annual_paise == null ? null : Number(tier.draft_annual_paise),
-  listMonthlyPaise:
-    tier.list_monthly_paise == null ? null : Number(tier.list_monthly_paise),
-  discountPercent: Number(tier.discount_percent ?? 0),
   annualBillingMonths: Number(tier.annual_billing_months ?? 12),
-  sortOrder: Number(tier.sort_order ?? 100),
   prices: prices
-    .filter((price: any) => price.tier_id === tier.id && !price.retired_at)
+    .filter((price: any) => price.tier_id === tier.id &&
+      matchesCatalogPrice(tier.slug, price.interval, price.currency, price.amount_paise))
     .map((price: any) => ({
       id: price.id,
       interval: price.interval,
       amountPaise: Number(price.amount_paise),
       currency: price.currency ?? "USD",
       taxInclusive: Boolean(price.tax_inclusive),
-      ...(price.dodo_product_id ? { dodoProductId: price.dodo_product_id } : {}),
     })),
 })
 
@@ -1191,126 +1180,16 @@ const loadPublishedTiers = async () => {
   if (priceResult.error) throw priceResult.error
   if (mappingResult.error) return []
   const mapped = new Set((mappingResult.data ?? []).map((row: any) => row.tier_price_id))
-  return (tierResult.data ?? [])
-    .map((tier: any) => tierResponse(tier, (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))))
+  const prices = (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))
+  return (tierResult.data ?? []).filter((tier: any) => catalogPlan(tier.slug))
+    .map((tier: any) => tierResponse({ ...tier, ...catalogPlan(tier.slug),
+      annual_billing_months: 10 }, prices))
     .filter((tier: any) => tier.prices.length > 0)
 }
 
 app.get(`${prefix}/subscription/tiers`, async (c) =>
   c.json({ tiers: await loadPublishedTiers() }),
 )
-
-app.get(`${prefix}/admin/subscription-tiers`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  const [tierResult, priceResult, mappingResult] = await Promise.all([
-    adminClient()
-      .from("subscription_tiers")
-      .select("*")
-      .order("sort_order")
-      .order("created_at"),
-    adminClient().from("subscription_tier_prices").select("*"),
-    adminClient().from("dodo_subscription_products").select("tier_price_id,product_id").eq("mode", dodoMode()),
-  ])
-  if (tierResult.error) throw tierResult.error
-  if (priceResult.error) throw priceResult.error
-  const products = new Map((mappingResult.data ?? []).map((row: any) => [row.tier_price_id, row.product_id]))
-  return c.json({
-    tiers: (tierResult.data ?? []).map((tier: any) =>
-      tierResponse(tier, (priceResult.data ?? []).map((price: any) => ({
-        ...price, dodo_product_id: products.get(price.id),
-      }))),
-    ),
-  })
-})
-
-const tierInput = (body: any) => {
-  const name = cleanText(body.name, 80)
-  const description = cleanText(body.description, 300)
-  const entitlements = safeEntitlements(body.entitlements)
-  const slug =
-    cleanText(body.slug || name, 80)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || `tier-${Date.now()}`
-  const monthly = Number(body.monthlyPaise)
-  const annual = Number(body.annualPaise)
-  if (!name) throw new Error("Tier name is required.")
-  if (entitlements.length === 0)
-    throw new Error("Choose at least one included feature.")
-  if (
-    body.monthlyPaise != null &&
-    body.monthlyPaise !== "" &&
-    (!Number.isSafeInteger(monthly) || monthly <= 0)
-  )
-    throw new Error("Enter a valid monthly price.")
-  if (
-    body.annualPaise != null &&
-    body.annualPaise !== "" &&
-    (!Number.isSafeInteger(annual) || annual <= 0)
-  )
-    throw new Error("Enter a valid annual price.")
-  return {
-    name,
-    slug,
-    description,
-    entitlements,
-    draft_monthly_paise:
-      body.monthlyPaise == null || body.monthlyPaise === "" ? null : monthly,
-    draft_annual_paise:
-      body.annualPaise == null || body.annualPaise === "" ? null : annual,
-    updated_at: new Date().toISOString(),
-  }
-}
-
-app.post(`${prefix}/admin/subscription-tiers`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  try {
-    const input = tierInput(await c.req.json())
-    const { data, error } = await adminClient()
-      .from("subscription_tiers")
-      .insert(input)
-      .select("*")
-      .single()
-    if (error) throw error
-    return c.json({ tier: tierResponse(data) }, 201)
-  } catch (error: any) {
-    return c.json({ error: error?.message ?? "Unable to create tier." }, 400)
-  }
-})
-
-app.put(`${prefix}/admin/subscription-tiers/:id`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  if (!validUuid(c.req.param("id")))
-    return c.json({ error: "Invalid tier ID." }, 400)
-  try {
-    const input = tierInput(await c.req.json())
-    const { data, error } = await adminClient()
-      .from("subscription_tiers")
-      .update(input)
-      .eq("id", c.req.param("id"))
-      .select("*")
-      .single()
-    if (error) throw error
-    return c.json({ tier: tierResponse(data) })
-  } catch (error: any) {
-    return c.json({ error: error?.message ?? "Unable to update tier." }, 400)
-  }
-})
-
-app.post(`${prefix}/admin/subscription-tiers/:id/archive`, async (c) => {
-  const session = await authenticatedAdmin(c)
-  if (!session) return c.json({ error: "Admin session expired." }, 401)
-  const now = new Date().toISOString()
-  const { error } = await adminClient()
-    .from("subscription_tiers")
-    .update({ published: false, archived_at: now, updated_at: now })
-    .eq("id", c.req.param("id"))
-  if (error) throw error
-  return c.json({ archived: true })
-})
 
 app.get(`${prefix}/admin/businesses`, async (c) => {
   const session = await authenticatedAdmin(c)
@@ -1612,7 +1491,8 @@ const loadTierPrice = async (priceId: string) => {
     .eq("id", priceId)
     .is("retired_at", null)
     .single()
-  if (error || !data?.subscription_tiers?.published || data.subscription_tiers.archived_at)
+  if (error || !data?.subscription_tiers?.published || data.subscription_tiers.archived_at ||
+    !matchesCatalogPrice(data.subscription_tiers.slug, data.interval, data.currency, data.amount_paise))
     throw new Error("The selected subscription price is no longer available.")
   return data
 }
@@ -1695,7 +1575,7 @@ registerDodoRoutes(app, prefix, {
   adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
   effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
   normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
-  loadTierPrice, tierResponse, safeEntitlements, background, sendWelcomeEmail,
+  loadTierPrice, background, sendWelcomeEmail,
 })
 
 app.post(`${prefix}/signup`, async (c) => {

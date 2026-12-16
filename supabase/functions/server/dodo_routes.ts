@@ -2,12 +2,13 @@ import {
   appReturnUrl, checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions,
   dodoSnapshot, dodoWebhookSecret, providerUrl, validateDodoProduct, verifyDodoWebhook,
 } from "./dodo.ts"
+import { billingIntervals, matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
 
 export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   const { adminClient: db, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
     effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
     normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
-    loadTierPrice, tierResponse, safeEntitlements, background, sendWelcomeEmail } = deps
+    loadTierPrice, background, sendWelcomeEmail } = deps
   const dodo = dodoSubscriptions(db)
   const report = (c: any, error: any) => c.json({
     error: error instanceof Error ? error.message : "Unable to update the subscription. Try again or contact support.",
@@ -58,7 +59,8 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
         tier_price_id: price.id, expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
       }).select("id").single())
       const checkout = await dodo.start({
-        priceId: price.id, target: `signup:${await hashText(phone)}`, signupId: pending.id, email, name,
+        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise),
+        target: `signup:${await hashText(phone)}`, signupId: pending.id, email, name,
       })
       return c.json({ ...checkout, token })
     } catch (error) { return report(c, error) }
@@ -156,7 +158,8 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const email = profile?.email ?? user.email
       if (!email) return c.json({ error: "A billing email is required. Contact support." }, 409)
       return c.json(await dodo.start({
-        priceId: price.id, target: `business:${subscription.id}`, subscriptionId: subscription.id,
+        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise),
+        target: `business:${subscription.id}`, subscriptionId: subscription.id,
         name: profile?.name || merchant.name, email,
       }))
     } catch (error) { return report(c, error) }
@@ -192,6 +195,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const price = await priceInput(body.tierPriceId)
       if (s.tier_price_id === price.id) return c.json({ error: "Choose a different plan." }, 400)
       const product = await dodo.mapProduct(price.id)
+      validateDodoProduct(await dodoRequest(`/products/${encodeURIComponent(product)}`), product, price.interval, Number(price.amount_paise))
       await dodoRequest(`/subscriptions/${encodeURIComponent(s.dodo_subscription_id)}/change-plan`, "POST", {
         product_id: product, quantity: 1, effective_at: "next_billing_date",
         proration_billing_mode: "full_immediately", on_payment_failure: "prevent_change", cancel_scheduled_change_plan: true,
@@ -241,8 +245,11 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const mode = dodoMode()
       const mappings: any[] = dodo.checked(await db().from("dodo_subscription_products").select("tier_price_id").eq("mode", mode))
       const prices: any[] = dodo.checked(await db().from("subscription_tier_prices")
-        .select("id,subscription_tiers!inner(published,archived_at)").is("retired_at", null)
+        .select("id,interval,currency,amount_paise,subscription_tiers!inner(slug,published,archived_at)").is("retired_at", null)
         .eq("subscription_tiers.published", true).is("subscription_tiers.archived_at", null))
+      const mappedCount = prices.filter((price) =>
+        matchesCatalogPrice(price.subscription_tiers?.slug, price.interval, price.currency, price.amount_paise) &&
+        mappings.some((mapping) => mapping.tier_price_id === price.id)).length
       const failedEvents = dodo.checked(await db().from("dodo_webhook_inbox").select("event_id,event_type,received_at")
         .eq("mode", mode).eq("status", "failed").order("received_at", { ascending: false }).limit(10))
       const unfinished = dodo.checked(await db().from("dodo_checkout_attempts").select("id,provider_subscription_id,checked_at")
@@ -254,32 +261,47 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       try { await dodoRequest("/products?page_size=1") }
       catch (error) { connectivityError = error instanceof Error ? error.message : "Unable to reach Dodo." }
       return c.json({ connected: !connectivityError, error: connectivityError, mode, webhookConfigured: Boolean(dodoWebhookSecret()),
-        checkoutEnabled: checkoutEnabled(), mappedCount: mappings.length,
-        unmappedCount: prices.filter((price) => !mappings.some((mapping) => mapping.tier_price_id === price.id)).length,
+        checkoutEnabled: checkoutEnabled(), mappedCount,
+        unmappedCount: subscriptionCatalog.length * billingIntervals.length - mappedCount,
         failedEvents, unfinished, unresolved })
     } catch (error) { return report(c, error) }
   })
 
-  app.post(`${prefix}/admin/subscription-tiers/:id/publish`, async (c: any) => {
+  app.post(`${prefix}/admin/dodo-products/sync`, async (c: any) => {
     if (!(await authenticatedAdmin(c))) return c.json({ error: "Admin session expired." }, 401)
     try {
-      const id = c.req.param("id")
-      if (!validUuid(id)) return c.json({ error: "Invalid tier ID." }, 400)
-      const body = await c.req.json()
-      const tier: any = dodo.checked(await db().from("subscription_tiers").select("*").eq("id", id).single())
-      if (!safeEntitlements(tier.entitlements).length) throw new Error("Choose at least one included feature.")
-      const products = []
-      for (const [interval, amount] of [["monthly", tier.draft_monthly_paise], ["annual", tier.draft_annual_paise]]) {
-        if (!amount) continue
-        const product = String(body[`${interval}ProductId`] ?? "").trim()
-        if (!/^pdt_[a-zA-Z0-9_-]{1,120}$/.test(product)) throw new Error(`Enter the ${interval} Dodo product ID.`)
-        const info = await dodoRequest(`/products/${encodeURIComponent(product)}`)
-        const tax_inclusive = validateDodoProduct(info, product, interval, Number(amount))
-        products.push({ interval, cents: Number(amount), product, tax_inclusive })
+      if (!(await checkRateLimit("dodo-product-sync", requestIdentifier(c), 5, 60_000)))
+        return c.json({ error: "Try again shortly." }, 429)
+      const items: any[] = []
+      for (let page = 0; page < 8; page += 1) {
+        const result = await dodoRequest(`/products?archived=false&recurring=true&page_size=50&page_number=${page}`)
+        if (!Array.isArray(result.items)) throw new Error("Dodo did not return a product catalog.")
+        items.push(...result.items)
+        if (result.items.length < 50) break
+        if (page === 7) throw new Error("The Dodo catalog is too large to verify safely.")
       }
-      if (!products.length) throw new Error("Set a monthly or annual price first.")
-      dodo.checked(await db().rpc("perklyn_publish_dodo_tier", { p_tier: id, p_mode: dodoMode(), p_products: products }))
-      return c.json({ tier: tierResponse({ ...tier, published: true, archived_at: null }) })
+      const catalog = await Promise.all(subscriptionCatalog.map(async (plan) => ({
+        plan,
+        products: await Promise.all(billingIntervals.map(async (interval) => {
+          const matches = items.filter((item) => item.metadata?.perklyn_plan === plan.slug &&
+            item.metadata?.perklyn_interval === interval)
+          const product = matches[0]?.product_id
+          if (matches.length !== 1 || typeof product !== "string")
+            throw new Error(`Tag exactly one Dodo product for ${plan.name} / ${interval}.`)
+          const info = await dodoRequest(`/products/${encodeURIComponent(product)}`)
+          const tax_inclusive = validateDodoProduct(info, product, interval, plan[interval])
+          return { interval, cents: plan[interval], product, tax_inclusive }
+        })),
+      })))
+      for (const [index, { plan, products }] of catalog.entries()) {
+        const tier: any = dodo.checked(await db().from("subscription_tiers").upsert({
+          slug: plan.slug, name: plan.name, description: plan.description,
+          entitlements: plan.entitlements, draft_monthly_paise: plan.monthly, draft_annual_paise: plan.annual,
+          annual_billing_months: 10, sort_order: index * 10 + 10, updated_at: new Date().toISOString(),
+        }, { onConflict: "slug" }).select("id").single())
+        dodo.checked(await db().rpc("perklyn_publish_dodo_tier", { p_tier: tier.id, p_mode: dodoMode(), p_products: products }))
+      }
+      return c.json({ linked: catalog.length * billingIntervals.length })
     } catch (error) { return report(c, error) }
   })
 }

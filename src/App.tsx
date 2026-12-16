@@ -13,6 +13,7 @@ import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
+import { billingIntervals, catalogInterval, catalogPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -39,11 +40,10 @@ type Portal = "signin" | "business" | "customer"
 type Role = "customer" | "business"
 type SubscriptionTier = {
   id: string
+  slug: string
   name: string
   description: string
   entitlements: string[]
-  listMonthlyPaise?: number | null
-  discountPercent?: number
   annualBillingMonths?: number
   prices: {
     id: string
@@ -58,14 +58,11 @@ const formatSubscriptionPrice = (minorUnits: number, currency = "USD") =>
     currency,
     maximumFractionDigits: 2,
   }).format(minorUnits / 100)
-const subscriptionListPrice = (
-  tier: SubscriptionTier,
-  interval: "monthly" | "annual",
-) => {
-  if (!tier.listMonthlyPaise || !tier.discountPercent) return null
-  return interval === "annual"
-    ? tier.listMonthlyPaise * 12
-    : tier.listMonthlyPaise
+const requestedPlan = () => {
+  const params = new URLSearchParams(window.location.search)
+  const plan = catalogPlan(params.get("plan"))
+  const interval = params.get("interval")
+  return plan && catalogInterval(interval) ? { slug: plan.slug, interval } : null
 }
 type DodoCheckout = { attemptId: string; checkoutUrl: string }
 const paidSignupKey = "perklyn-dodo-signup-token"
@@ -440,6 +437,61 @@ function Brand({ light = false }: { light?: boolean }) {
       <div className="text-[1.3rem] font-extrabold tracking-[-0.04em] text-[#ff4fa3]">
         Perklyn
       </div>
+    </div>
+  )
+}
+
+function PricingPage() {
+  const [interval, setInterval] = useState<BillingInterval>("monthly")
+  const focus = "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#7b23c7]"
+  return (
+    <div className="min-h-screen bg-[#f8f5fc] text-[#2c104f]">
+      <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
+        <a className={`rounded-lg ${focus}`} href="/" aria-label="Perklyn home"><Brand /></a>
+        <a className={`inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-bold text-[#5f258d] ${focus}`} href="/">Sign in</a>
+      </header>
+      <main className="mx-auto max-w-6xl px-5 pb-14 sm:px-8">
+        <section className="mx-auto max-w-2xl pt-8 text-center sm:pt-14" aria-labelledby="pricing-title">
+          <p className="text-sm font-extrabold uppercase tracking-[.18em] text-[#682594]">Perklyn for businesses</p>
+          <h1 id="pricing-title" className="mt-3 text-4xl font-extrabold leading-[1.08] tracking-[-.055em] sm:text-6xl">A plan for every stage</h1>
+          <p className="mx-auto mt-4 max-w-lg text-base leading-relaxed text-[#574363]">Start with loyalty rewards, then add billing and business tools as you grow.</p>
+          <div className="mt-7 inline-flex max-w-full flex-wrap justify-center gap-1 rounded-2xl border border-[#e6d7ef] bg-white p-1" role="group" aria-label="Billing frequency">
+            {billingIntervals.map((option) => (
+              <button type="button" key={option} aria-pressed={interval === option} onClick={() => setInterval(option)}
+                className={`min-h-11 rounded-xl px-4 text-sm font-bold capitalize ${interval === option ? "bg-[#622392] text-white" : "text-[#574363] hover:bg-[#f3eaf8]"} ${focus}`}>
+                {option}
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 text-sm font-semibold text-[#574363]">Annual billing costs the same as 10 monthly payments.</p>
+        </section>
+        <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3" aria-label={`${interval} business plans`}>
+          {subscriptionCatalog.map((plan) => {
+            const featured = plan.slug === "pro"
+            return (
+              <article key={plan.slug} className={`flex min-w-0 flex-col rounded-3xl border bg-white p-6 sm:p-7 ${featured ? "border-[#924bb9] shadow-[0_12px_36px_#54247a1a]" : "border-[#e6d7ef]"}`}>
+                <div className="flex min-h-8 flex-wrap items-center gap-2">
+                  <h2 className="text-2xl font-extrabold tracking-tight">{plan.name}</h2>
+                  {featured && <span className="rounded-full bg-[#f1e5f8] px-2.5 py-1 text-xs font-bold text-[#57217d]">Loyalty + POS</span>}
+                </div>
+                <p className="mt-2 text-sm leading-relaxed text-[#574363]">{plan.description}</p>
+                <div className="mt-6 flex flex-wrap items-baseline gap-2">
+                  <strong className="text-4xl font-extrabold tracking-[-.055em]">{formatSubscriptionPrice(plan[interval])}</strong>
+                  <span className="text-sm font-semibold text-[#574363]">USD / {interval === "monthly" ? "month" : "year"}</span>
+                </div>
+                <ul className="mt-5 flex-1 space-y-3 border-t border-[#eee5f3] pt-5">
+                  {plan.features.map((feature) => <li key={feature} className="flex items-start gap-2 text-sm font-medium">
+                    <span className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>{feature}
+                  </li>)}
+                </ul>
+                <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-[#622392] text-white hover:bg-[#502076]" : "border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8]"} ${focus}`}
+                  href={`/?plan=${plan.slug}&interval=${interval}`}>Choose {plan.name}</a>
+              </article>
+            )
+          })}
+        </div>
+        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in US dollars. Any applicable tax is shown before payment. Subscriptions renew automatically until cancelled.</p>
+      </main>
     </div>
   )
 }
@@ -1183,8 +1235,8 @@ function SignIn({
     },
   ) => Promise<{ ok: boolean; message?: string }>
 }) {
-  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" ? "business" : null)
-  const [showSignup, setShowSignup] = useState(() => dodoReturnFlow() === "signup")
+  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" || requestedPlan() ? "business" : null)
+  const [showSignup, setShowSignup] = useState(() => dodoReturnFlow() === "signup" || Boolean(requestedPlan()))
   const [showRecovery, setShowRecovery] = useState(false)
   const [authorizationCode, setAuthorizationCode] = useState("")
   const [authorizationError, setAuthorizationError] = useState("")
@@ -1214,17 +1266,22 @@ function SignIn({
     apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers")
       .then(({ tiers }) => {
         setSubscriptionTiers(tiers)
-        const firstPrice = tiers.flatMap((tier) => tier.prices)[0]
-        setSelectedTierPriceId(firstPrice?.id ?? "")
-        setSignupMethod(firstPrice || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
+        const requested = requestedPlan()
+        const price = requested
+          ? tiers.find((tier) => tier.slug === requested.slug)?.prices.find((item) => item.interval === requested.interval)
+          : tiers.flatMap((tier) => tier.prices)[0]
+        setSelectedTierPriceId(price?.id ?? "")
+        setSignupMethod(tiers.length || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
+        if (requested && !price && tiers.length) setAuthMessage("The selected plan isn’t available for checkout yet. You can choose another available plan below.")
       })
-      .catch((error) =>
+      .catch((error) => {
+        if (!sessionStorage.getItem(paidSignupKey)) setSignupMethod("code")
         setAuthMessage(
           error instanceof Error
             ? error.message
             : "Unable to load subscription plans.",
-        ),
-      )
+        )
+      })
       .finally(() => setTiersLoading(false))
   }, [role, showSignup])
   const [pendingDodoUrl, setPendingDodoUrl] = useState("")
@@ -1440,6 +1497,7 @@ function SignIn({
               <p>
                 Choose how you use Perklyn and open the experience made for you.
               </p>
+              <a href="/pricing" className="inline-flex min-h-11 w-fit items-center rounded text-sm font-bold text-[#5f258d] underline underline-offset-4 focus-visible:outline-2">View business pricing</a>
             </div>
             <div className="perklyn-entry-actions">
               <button
@@ -1813,6 +1871,7 @@ function SignIn({
                 </label>}
                 {showSignup && role === "business" && (
                   <div className="subscription-signup">
+                    <a className="inline-flex min-h-11 items-center self-start rounded text-sm font-bold text-[#662392] underline underline-offset-4 focus-visible:outline-2" href="/pricing">Compare business plans</a>
                     {signupMethod === "subscription" && (
                       <p className="subscription-signup-note">
                         Secure checkout by Dodo Payments. Any applicable tax is shown before payment.
@@ -1879,12 +1938,7 @@ function SignIn({
                                 }
                               >
                                 <span>
-                                  <span className="subscription-tier-heading">
-                                    <b>{tier.name}</b>
-                                    {Boolean(tier.discountPercent) && (
-                                      <em>{tier.discountPercent}% off</em>
-                                    )}
-                                  </span>
+                                  <span className="subscription-tier-heading"><b>{tier.name}</b></span>
                                   <small>
                                     {tier.description ||
                                       tier.entitlements.join(" · ")}
@@ -1897,20 +1951,6 @@ function SignIn({
                                     )}
                                 </span>
                                 <strong>
-                                  {subscriptionListPrice(
-                                    tier,
-                                    price.interval,
-                                  ) && (
-                                    <del>
-                                      {formatSubscriptionPrice(
-                                        subscriptionListPrice(
-                                          tier,
-                                          price.interval,
-                                        )!,
-                                        price.currency,
-                                      )}
-                                    </del>
-                                  )}
                                   {formatSubscriptionPrice(
                                     price.amountPaise,
                                     price.currency,
@@ -1923,8 +1963,7 @@ function SignIn({
                             )),
                           )}
                           <small className="subscription-tax-note">
-                            Final price, inclusive of applicable taxes. Renews
-                            automatically until cancelled.
+                            Any applicable tax is shown at checkout. Renews automatically until cancelled.
                           </small>
                         </div>
                       )}
@@ -8057,6 +8096,7 @@ function PerklynApp() {
 
 export default function App() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/"
+  if (path === "/pricing") return <PricingPage />
   if (path === "/dowload" || path === "/download") return <DownloadPage />
   if (path === "/organization") return <OrganizationPage />
   if (path === "/delete-account-request")

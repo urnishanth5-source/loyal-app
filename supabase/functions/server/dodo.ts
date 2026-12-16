@@ -136,7 +136,8 @@ export const dodoSubscriptions = (db: () => any) => {
     checked<any>(await db().from("dodo_checkout_attempts").select("*").eq("mode", dodoMode()).eq(column, id).maybeSingle())
 
   const start = async (input: {
-    priceId: string; target: string; signupId?: string; subscriptionId?: string; name: string; email: string
+    priceId: string; interval: string; cents: number; target: string;
+    signupId?: string; subscriptionId?: string; name: string; email: string
   }) => {
     if (!checkoutEnabled()) throw new Error("Paid checkout is not available right now.")
     const returnUrl = appReturnUrl(input.signupId ? "signup" : "subscription")
@@ -148,11 +149,13 @@ export const dodoSubscriptions = (db: () => any) => {
       else if (state !== "retry_payment") existing.status = state
     }
     if (existing) {
-      if ((!input.signupId || input.signupId === existing.signup_id) && existing.status === "pending" && existing.checkout_url)
+      if ((!input.signupId || input.signupId === existing.signup_id) && existing.tier_price_id === input.priceId &&
+        existing.status === "pending" && existing.checkout_url)
         return { checkoutUrl: providerUrl(existing.checkout_url), attemptId: existing.id }
       throw new Error("A checkout is already in progress. Resume it in the original tab or contact support.")
     }
     const productId = await mapProduct(input.priceId)
+    validateDodoProduct(await dodoRequest(`/products/${encodeURIComponent(productId)}`), productId, input.interval, input.cents)
     const attempt: any = checked(await db().from("dodo_checkout_attempts").insert({
       mode: dodoMode(), target_key: input.target, tier_price_id: input.priceId, product_id: productId,
       signup_id: input.signupId ?? null, business_subscription_id: input.subscriptionId ?? null,
