@@ -3763,7 +3763,10 @@ app.put(`${prefix}/billing/settings`, async (c) => {
     fallback: number,
     minimum: number,
     maximum: number,
-  ) => Math.min(maximum, Math.max(minimum, Number(value) || fallback))
+  ) => {
+    const number = value == null || value === "" ? NaN : Number(value)
+    return Math.min(maximum, Math.max(minimum, Number.isFinite(number) ? number : fallback))
+  }
   const rawBarcodeLabel = body.barcodeLabel ?? {}
   const barcodeLabel = {
     sheetWidthMm: boundedBarcodeNumber(
@@ -3796,7 +3799,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
     ),
     textSizePt: boundedBarcodeNumber(rawBarcodeLabel.textSizePt, 8, 6, 16),
     showBusinessName: rawBarcodeLabel.showBusinessName !== false,
-    businessName: cleanText(rawBarcodeLabel.businessName || body.legalName, 80),
+    businessName: cleanText(rawBarcodeLabel.businessName ?? body.legalName, 80),
     showBarcodeValue: rawBarcodeLabel.showBarcodeValue !== false,
     showName: rawBarcodeLabel.showName !== false,
     showPrice: rawBarcodeLabel.showPrice === true,
@@ -3846,6 +3849,13 @@ app.put(`${prefix}/billing/settings`, async (c) => {
     .select("*")
     .single()
   if (error) {
+    console.error("Billing settings save failed", { code: error.code })
+    if (["42703", "42P01", "PGRST204", "PGRST205"].includes(error.code)) {
+      return c.json(
+        { error: "Billing settings could not be saved because the server database schema is out of date." },
+        503,
+      )
+    }
     return c.json(
       { error: "Unable to save billing settings. Check the submitted values." },
       400,

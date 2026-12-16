@@ -16,6 +16,7 @@ import {
   rupeesToPaise,
 } from "./billing/calculations"
 import { downloadInvoicePdf } from "./billing/invoicePdf"
+import { billingSettingsWereSaved } from "./billing/settingsSave"
 import {
   printThermalReceipt,
   type ThermalReceiptData,
@@ -598,6 +599,8 @@ export default function BillingWorkspace({
   const [view, setView] = useState<View>("checkout")
   const [reportView, setReportView] = useState<ReportView>("stock")
   const [settings, setSettings] = useState<BillingSettings | null>(null)
+  const [loadedSettingsBusinessId, setLoadedSettingsBusinessId] = useState<number | null>(null)
+  const settingsReady = loadedSettingsBusinessId === merchant.id
   const [settingsDraft, setSettingsDraft] = useState(() =>
     emptySettings(merchant.id, merchant.name),
   )
@@ -987,28 +990,36 @@ export default function BillingWorkspace({
     )
   }
   useEffect(() => {
-    Promise.all([
-      apiRequest<{ settings: BillingSettings | null }>(
-        `/billing/settings?businessId=${merchant.id}`,
-      ),
-      loadCatalog(),
-      loadInvoices(),
-    ])
-      .then(([result]) => {
+    let active = true
+    apiRequest<{ settings: BillingSettings | null }>(
+      `/billing/settings?businessId=${merchant.id}`,
+    )
+      .then((result) => {
+        if (!active) return
+        const defaults = emptySettings(merchant.id, merchant.name)
         const loadedSettings = result.settings
-          ? normalizeBillingSettings(result.settings, settingsDraft)
+          ? normalizeBillingSettings(result.settings, defaults)
           : null
         setSettings(loadedSettings)
-        if (loadedSettings) {
-          setSettingsDraft(loadedSettings)
-          setPlaceOfSupply(loadedSettings.stateCode)
-        }
+        setSettingsDraft(loadedSettings ?? defaults)
+        if (loadedSettings) setPlaceOfSupply(loadedSettings.stateCode)
+        setLoadedSettingsBusinessId(merchant.id)
       })
-      .catch((error) =>
+      .catch((error) => {
+        if (active)
+          setMessage(
+            error instanceof Error ? error.message : "Unable to load billing settings.",
+          )
+      })
+    Promise.all([loadCatalog(), loadInvoices()]).catch((error) => {
+      if (active)
         setMessage(
-          error instanceof Error ? error.message : "Unable to load billing.",
-        ),
-      )
+          error instanceof Error ? error.message : "Unable to load the catalog or invoices.",
+        )
+    })
+    return () => {
+      active = false
+    }
   }, [merchant.id])
   useEffect(() => {
     if (view !== "report" || reportView !== "sold") return
@@ -1093,48 +1104,27 @@ export default function BillingWorkspace({
 
   const saveSettings = async (event: FormEvent) => {
     event.preventDefault()
+    if (!settingsReady || busy) return
     setBusy(true)
     setMessage("")
     try {
       const barcodeLabel = normalizeBarcodeLabelSettings(
         settingsDraft.barcodeLabel,
       )
+      const submitted = { ...settingsDraft, barcodeLabel }
       const result = await apiRequest<{ settings: BillingSettings }>(
         "/billing/settings",
         {
           method: "PUT",
-          body: JSON.stringify({ ...settingsDraft, barcodeLabel }),
+          body: JSON.stringify(submitted),
         },
       )
-      const responseOptions = result.settings.catalogOptions
-      const responseCustomOptions = result.settings.catalogCustomOptions ?? {}
-      const footerPersisted =
-        (result.settings.receiptFooter ?? "") ===
-        settingsDraft.receiptFooter.trim()
-      const barcodeSettingsPersisted =
-        JSON.stringify(result.settings.barcodeLabel) ===
-        JSON.stringify(barcodeLabel)
-      const optionsPersisted =
-        responseOptions &&
-        JSON.stringify(responseOptions.brands ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.brands) &&
-        JSON.stringify(responseOptions.designs ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.designs) &&
-        JSON.stringify(responseOptions.sizes ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.sizes) &&
-        JSON.stringify(responseOptions.categories ?? []) ===
-          JSON.stringify(settingsDraft.catalogOptions.categories) &&
-        JSON.stringify(responseCustomOptions) ===
-          JSON.stringify(settingsDraft.catalogCustomOptions)
-      if (!optionsPersisted || !footerPersisted || !barcodeSettingsPersisted) {
+      if (!result.settings || !billingSettingsWereSaved(submitted, result.settings)) {
         throw new Error(
-          "Some billing settings were not saved by the server. Apply the latest Supabase migrations and redeploy the Edge Function, then save again.",
+          "The server returned different billing settings than submitted. Your edits are still in the form. Reload Billing to see what was saved.",
         )
       }
-      const savedSettings = normalizeBillingSettings(result.settings, {
-        ...settingsDraft,
-        barcodeLabel,
-      })
+      const savedSettings = normalizeBillingSettings(result.settings, submitted)
       setSettings(savedSettings)
       setSettingsDraft(savedSettings)
       setPlaceOfSupply(savedSettings.stateCode)
@@ -1149,8 +1139,12 @@ export default function BillingWorkspace({
   }
 
   const addCustomCatalogField = () => {
-    const field = newCustomField.trim()
+    const field = newCustomField.trim().slice(0, 40)
     if (!field) return
+    if (settingsDraft.catalogCustomFields.length >= 12) {
+      setMessage("You can add up to 12 custom catalog fields.")
+      return
+    }
     if (
       settingsDraft.catalogCustomFields.some(
         (current) => current.toLowerCase() === field.toLowerCase(),
@@ -1167,9 +1161,13 @@ export default function BillingWorkspace({
   }
 
   const addCustomCatalogOption = (field: string) => {
-    const value = (newCustomCatalogOption[field] ?? "").trim()
+    const value = (newCustomCatalogOption[field] ?? "").trim().slice(0, 80)
     if (!value) return
     const current = settingsDraft.catalogCustomOptions[field] ?? []
+    if (current.length >= 60) {
+      setMessage("You can add up to 60 values per catalog option.")
+      return
+    }
     if (current.some((option) => option.toLowerCase() === value.toLowerCase()))
       return
     setSettingsDraft({
@@ -1197,12 +1195,13 @@ export default function BillingWorkspace({
   const addCatalogOption = (
     group: "brands" | "designs" | "sizes" | "categories",
   ) => {
-    const raw = (newCatalogOption[group] ?? "").trim()
-    if (!raw) return
-    const value = raw
-    const current = settingsDraft.catalogOptions[
-      group
-    ] as Array<string | number>
+    const value = (newCatalogOption[group] ?? "").trim().slice(0, 80)
+    if (!value) return
+    const current = settingsDraft.catalogOptions[group]
+    if (current.length >= 60) {
+      setMessage("You can add up to 60 values per catalog option.")
+      return
+    }
     if (
       current.some(
         (item) => String(item).toLowerCase() === String(value).toLowerCase(),
@@ -2083,7 +2082,9 @@ export default function BillingWorkspace({
         </nav>
       </header>
       <main className="billing-workspace-main">
-        {message && <div className="billing-message">{message}</div>}
+        {message && (view !== "settings" || !settingsReady) && (
+          <div className="billing-message" role="status">{message}</div>
+        )}
         {view === "checkout" && (
           <>
             {!settings ? (
@@ -4379,7 +4380,10 @@ export default function BillingWorkspace({
             )}
           </div>
         )}
-        {view === "settings" && (
+        {view === "settings" && !settingsReady && !message && (
+          <div className="billing-message" role="status">Loading billing settings…</div>
+        )}
+        {view === "settings" && settingsReady && (
           <form
             className="billing-panel billing-settings"
             onSubmit={saveSettings}
@@ -4527,7 +4531,8 @@ export default function BillingWorkspace({
                   className="field"
                   type="number"
                   min="0"
-                  step="0.01"
+                  max="1000"
+                  step="0.0001"
                   value={settingsDraft.pointsPerRupee}
                   onChange={(event) =>
                     setSettingsDraft({
@@ -4632,8 +4637,8 @@ export default function BillingWorkspace({
                       ["Sheet width", "sheetWidthMm", 30, 300, 1, "mm"],
                       ["Sheet height", "sheetHeightMm", 15, 100, 1, "mm"],
                       ["Stickers per sheet", "stickersPerSheet", 1, 6, 1, ""],
-                      ["Inner padding", "paddingMm", 0, 10, 0.5, "mm"],
-                      ["Barcode height", "barcodeHeightMm", 6, 80, 0.5, "mm"],
+                      ["Inner padding", "paddingMm", 0, 10, "any", "mm"],
+                      ["Barcode height", "barcodeHeightMm", 6, 80, "any", "mm"],
                       [
                         "Barcode thickness",
                         "barcodeModuleWidth",
@@ -4744,6 +4749,7 @@ export default function BillingWorkspace({
                       <input
                         className="field"
                         type="text"
+                        maxLength={80}
                         value={newCatalogOption[group] ?? ""}
                         onChange={(event) =>
                           setNewCatalogOption((options) => ({
@@ -4793,6 +4799,7 @@ export default function BillingWorkspace({
               <div className="billing-custom-setting-entry">
                 <input
                   className="field"
+                  maxLength={40}
                   value={newCustomField}
                   onChange={(event) => setNewCustomField(event.target.value)}
                   placeholder="Example: Material, Collection, Color"
@@ -4832,6 +4839,7 @@ export default function BillingWorkspace({
                     <div className="billing-custom-setting-entry">
                       <input
                         className="field"
+                        maxLength={80}
                         value={newCustomCatalogOption[field] ?? ""}
                         onChange={(event) =>
                           setNewCustomCatalogOption((options) => ({
@@ -4876,8 +4884,11 @@ export default function BillingWorkspace({
               </div>
             </section>
             <WorkspaceButton type="submit" disabled={busy}>
-              Save billing settings
+              {busy ? "Saving billing settings…" : "Save billing settings"}
             </WorkspaceButton>
+            <div role="status">
+              {message && <div className="billing-message">{message}</div>}
+            </div>
           </form>
         )}
       </main>

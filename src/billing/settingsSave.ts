@@ -1,0 +1,41 @@
+import type { BillingSettings } from "./types"
+
+type SaveCheckedSettings = Pick<
+  BillingSettings,
+  | "receiptFooter"
+  | "barcodeLabel"
+  | "catalogCustomFields"
+  | "catalogCustomOptions"
+  | "catalogOptions"
+>
+
+const sameList = (expected: string[], actual?: string[]) =>
+  Array.isArray(actual) &&
+  expected.length === actual.length &&
+  expected.every((value, index) => value === actual[index])
+
+export const billingSettingsWereSaved = (
+  submitted: SaveCheckedSettings,
+  saved: Partial<SaveCheckedSettings>,
+) => {
+  const fields = submitted.catalogCustomFields
+  const label = saved.barcodeLabel
+  const groups = Object.keys(submitted.catalogOptions) as (keyof BillingSettings["catalogOptions"])[]
+  return (
+    saved.receiptFooter === submitted.receiptFooter.trim() &&
+    label != null &&
+    (Object.keys(submitted.barcodeLabel) as (keyof typeof label)[]).every(
+      (key) => submitted.barcodeLabel[key] === label[key],
+    ) &&
+    sameList(fields, saved.catalogCustomFields) &&
+    fields.every((field) =>
+      sameList(
+        submitted.catalogCustomOptions[field] ?? [],
+        saved.catalogCustomOptions?.[field] ?? [],
+      ),
+    ) &&
+    groups.every(
+      (group) => sameList(submitted.catalogOptions[group], saved.catalogOptions?.[group]),
+    )
+  )
+}
