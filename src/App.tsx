@@ -1,6 +1,7 @@
 import {
   FormEvent,
   ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -12,6 +13,7 @@ import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
+import { RewardDeliveryForm, RewardDeliveryInbox, type DeliveryReceipt, type DeliverySummary } from "./RewardDelivery"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { billingIntervals, catalogInterval, catalogPlan, freeSignupPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
 import { countryCallingCodes } from "./countryCallingCodes"
@@ -138,6 +140,7 @@ type Reward = {
   title: string
   points: number
   description: string
+  deliveryEnabled?: boolean
 }
 
 type Claim = {
@@ -4854,6 +4857,9 @@ function BusinessDashboard({
     "billing" | "accounts" | null
   >(null)
   const [showFeatures, setShowFeatures] = useState(false)
+  const [showDeliveries, setShowDeliveries] = useState(false)
+  const [deliveryBadge, setDeliveryBadge] = useState({ businessId: 0, count: 0 })
+  const deliveryBadgeRequest = useRef(0)
   const featureIsland = useRef<HTMLDivElement>(null)
   const [broadcastTitle, setBroadcastTitle] = useState("")
   const [broadcastBody, setBroadcastBody] = useState("")
@@ -4877,10 +4883,35 @@ function BusinessDashboard({
   const [rewardTitle, setRewardTitle] = useState("")
   const [rewardPoints, setRewardPoints] = useState("250")
   const [rewardDescription, setRewardDescription] = useState("")
+  const [rewardDeliveryEnabled, setRewardDeliveryEnabled] = useState(false)
   const [newName, setNewName] = useState("")
   const [newPhone, setNewPhone] = useState("")
   const [addCustomerError, setAddCustomerError] = useState("")
   const merchant = businesses[0]
+  const deliveryBusinessId = merchant.id
+  const canViewDeliveries = !merchant.subscription?.required ||
+    (merchant.subscription.effectiveAccess && (merchant.subscription.entitlements ?? []).includes("loyalty"))
+  const deliveryUnread = canViewDeliveries && deliveryBadge.businessId === deliveryBusinessId ? deliveryBadge.count : 0
+  const refreshDeliveryBadge = useCallback(async () => {
+    if (!canViewDeliveries) return
+    const request = ++deliveryBadgeRequest.current
+    try {
+      const result = await apiRequest<{ unread: number }>(`/business/${deliveryBusinessId}/reward-deliveries?unread=1`)
+      if (request === deliveryBadgeRequest.current) setDeliveryBadge({ businessId: deliveryBusinessId, count: result.unread })
+    } catch {
+      // Keep the previous badge if the connection is temporarily unavailable.
+    }
+  }, [canViewDeliveries, deliveryBusinessId])
+  useEffect(() => {
+    void refreshDeliveryBadge()
+    const timer = window.setInterval(refreshDeliveryBadge, 10_000)
+    window.addEventListener("focus", refreshDeliveryBadge)
+    return () => {
+      ++deliveryBadgeRequest.current
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refreshDeliveryBadge)
+    }
+  }, [refreshDeliveryBadge])
   const [cardName, setCardName] = useState(merchant.name)
   const [cardColor, setCardColor] = useState(merchant.color)
   const [cardLogo, setCardLogo] = useState(merchant.logo)
@@ -5246,12 +5277,14 @@ function BusinessDashboard({
     setRewardTitle("")
     setRewardPoints("250")
     setRewardDescription("")
+    setRewardDeliveryEnabled(false)
   }
   const editReward = (reward: Reward) => {
     setEditingRewardId(reward.id)
     setRewardTitle(reward.title)
     setRewardPoints(String(reward.points))
     setRewardDescription(reward.description)
+    setRewardDeliveryEnabled(reward.deliveryEnabled === true)
   }
   const saveReward = (event: FormEvent) => {
     event.preventDefault()
@@ -5260,6 +5293,7 @@ function BusinessDashboard({
       title: rewardTitle.trim(),
       points: Number(rewardPoints),
       description: rewardDescription.trim(),
+      deliveryEnabled: rewardDeliveryEnabled,
     }
     setBusinesses((items) =>
       items.map((item) =>
@@ -5400,6 +5434,10 @@ function BusinessDashboard({
         unreadCount={unreadCount}
         floating
       />
+      {showDeliveries && canViewDeliveries && (
+        <RewardDeliveryInbox key={deliveryBusinessId} businessId={deliveryBusinessId}
+          onClose={() => setShowDeliveries(false)} onViewed={refreshDeliveryBadge} />
+      )}
       <main className="dashboard-main">
         {merchant.subscription?.required &&
           (!merchant.subscription.effectiveAccess ||
@@ -5456,9 +5494,14 @@ function BusinessDashboard({
               variant="secondary"
               className={showFeatures ? "features-trigger active" : "features-trigger"}
               onClick={() => setShowFeatures((open) => !open)}
+              aria-expanded={showFeatures}
             >
               <Icon name="grid" size={18} />
               Features
+              {deliveryUnread > 0 && <span className="rounded-full bg-[#6d287e] px-2 py-0.5 text-xs font-extrabold text-white">
+                <span aria-hidden="true">{deliveryUnread > 99 ? "99+" : deliveryUnread}</span>
+                <span className="sr-only">{deliveryUnread} unread delivery requests</span>
+              </span>}
               <Icon name="chevron" size={15} />
             </Button>
             {showFeatures && (
@@ -5473,6 +5516,13 @@ function BusinessDashboard({
                   <small>Choose what you want to manage</small>
                 </div>
                 <div className="business-features-grid">
+                  <button type="button" role="menuitem" onClick={() => openSubscribedFeature("loyalty", () => {
+                    featureIsland.current?.querySelector<HTMLButtonElement>(".features-trigger")?.focus()
+                    setShowDeliveries(true)
+                  })}>
+                    <Icon name="gift" size={18} />
+                    Time to Delivery
+                  </button>
                   <button
                     type="button"
                     role="menuitem"
@@ -6155,6 +6205,11 @@ function BusinessDashboard({
                     }
                     placeholder="What the customer can redeem in store"
                   />
+                </label>
+                <label className="mt-4 flex min-h-11 items-center gap-3 rounded-xl border border-[#d9c7e7] bg-white px-3 py-2 text-sm font-semibold text-[#45206f]">
+                  <input type="checkbox" className="size-5 shrink-0 accent-[#512779] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
+                    checked={rewardDeliveryEnabled} onChange={(event) => setRewardDeliveryEnabled(event.target.checked)} />
+                  Allow delivery for this reward
                 </label>
                 <div className="mt-5 flex gap-2">
                   {editingRewardId && (
@@ -6885,6 +6940,40 @@ function CustomerDashboard({
   const [showSettings, setShowSettings] = useState(false)
   const [scanNotice, setScanNotice] = useState("")
   const [claimingRewardId, setClaimingRewardId] = useState<number | null>(null)
+  const [deliveryReward, setDeliveryReward] = useState<{ businessId: number; reward: Reward } | null>(null)
+  const [deliveryHistory, setDeliveryHistory] = useState<{ businessId: number; requests: DeliverySummary[] }>({ businessId: 0, requests: [] })
+  const [deliveryHistoryError, setDeliveryHistoryError] = useState(false)
+  const historyBusinessId = selected?.id
+  useEffect(() => {
+    setDeliveryHistoryError(false)
+    if (!historyBusinessId) return
+    const controller = new AbortController()
+    apiRequest<{ requests: DeliverySummary[] }>(`/reward-delivery/history/${historyBusinessId}`, { signal: controller.signal })
+      .then(({ requests }) => {
+        if (!controller.signal.aborted) setDeliveryHistory((current) => ({
+          businessId: historyBusinessId,
+          requests: current.businessId === historyBusinessId
+            ? [...requests, ...current.requests.filter((item) => !requests.some((row) => row.id === item.id))].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+            : requests,
+        }))
+      })
+      .catch(() => { if (!controller.signal.aborted) setDeliveryHistoryError(true) })
+    return () => controller.abort()
+  }, [historyBusinessId])
+  const deliveryClaims = deliveryHistory.businessId === historyBusinessId ? deliveryHistory.requests : []
+  const completeDelivery = (businessId: number, receipt: DeliveryReceipt) => {
+    const row = { id: receipt.id, reward_title: receipt.title, points: receipt.points, created_at: receipt.createdAt }
+    setDeliveryHistory((current) => ({
+      businessId, requests: [row, ...(current.businessId === businessId ? current.requests.filter((item) => item.id !== row.id) : [])],
+    }))
+    if (receipt.balance !== null) {
+      const balance = receipt.balance
+      setBusinesses((current) => current.map((business) => business.id === businessId ? { ...business, points: balance } : business))
+      setSelected((business) => business?.id === businessId ? { ...business, points: balance } : business)
+    }
+    setDeliveryReward(null)
+    setClaimMessage(`Delivery requested for ${receipt.title}. ${receipt.points.toLocaleString()} points were deducted.`)
+  }
   const total = useMemo(
     () => businesses.reduce((sum, item) => sum + item.points, 0),
     [businesses],
@@ -7251,12 +7340,12 @@ function CustomerDashboard({
               </div>
             </div>
             {claimMessage && (
-              <div className="claim-success">
+              <div className="claim-success" role="status">
                 <Icon name="check" size={18} />
                 {claimMessage}
               </div>
             )}
-            {claimMessage && businessClaims[0]?.claimCode && (
+            {claimMessage.includes("Show code") && businessClaims[0]?.claimCode && (
               <div className="claim-code-card">
                 <span>STORE VERIFICATION CODE</span>
                 <strong>{businessClaims[0].claimCode}</strong>
@@ -7291,16 +7380,18 @@ function CustomerDashboard({
                         <p>{reward.description}</p>
                         <small>{reward.points} points</small>
                       </div>
-                      <button
-                        disabled={locked || claimingRewardId !== null}
-                        onClick={() => claimReward(reward)}
-                      >
-                        {locked
-                          ? "More points needed"
-                          : claimingRewardId === reward.id
-                            ? "Creating code…"
-                            : "Claim at store"}
-                      </button>
+                      <div className="col-span-full flex flex-wrap justify-end gap-2 md:col-auto">
+                        <button type="button" className="!min-h-11 !text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126047]"
+                          disabled={locked || claimingRewardId !== null} onClick={() => claimReward(reward)}>
+                          {locked ? "More points needed" : claimingRewardId === reward.id ? "Creating code…" : "Claim at store"}
+                        </button>
+                        {reward.deliveryEnabled === true && <button type="button"
+                          className="!min-h-11 !text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126047]"
+                          disabled={locked || claimingRewardId !== null}
+                          onClick={() => { setClaimMessage(""); setDeliveryReward({ businessId: selected.id, reward }) }}>
+                          Reward Delivery
+                        </button>}
+                      </div>
                     </div>
                   )
                 })}
@@ -7310,7 +7401,18 @@ function CustomerDashboard({
               <div className="text-sm font-extrabold text-[#45206f]">
                 Claim history
               </div>
-              {businessClaims.length === 0 ? (
+              {deliveryHistoryError && <p role="status" className="my-2 text-sm text-[#654572]">Delivery history is unavailable right now.</p>}
+              {deliveryClaims.map((claim) => (
+                <div className="history-row" key={claim.id}>
+                  <i><Icon name="gift" size={14} /></i>
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <b>{claim.reward_title}</b>
+                    <span className="block text-sm text-[#594369]">Delivery requested · {formatActivityTime(claim.created_at)}</span>
+                  </div>
+                  <span>{claim.points} pts</span>
+                </div>
+              ))}
+              {businessClaims.length === 0 && deliveryClaims.length === 0 && !deliveryHistoryError ? (
                 <p className="empty-history">
                   No rewards claimed from this business yet.
                 </p>
@@ -7371,6 +7473,11 @@ function CustomerDashboard({
             )}
           </div>
         </div>
+      )}
+      {deliveryReward && (
+        <RewardDeliveryForm businessId={deliveryReward.businessId} reward={deliveryReward.reward}
+          name={safeProfile.name} phone={safeProfile.phone} onClose={() => setDeliveryReward(null)}
+          onComplete={(receipt) => completeDelivery(deliveryReward.businessId, receipt)} />
       )}
       {showScanner && (
         <QrScannerModal

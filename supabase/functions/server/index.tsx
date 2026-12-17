@@ -5865,6 +5865,103 @@ app.get(`${prefix}/claim-capabilities`, async (c) => {
   return c.json({ verificationCodes: true, expiresInHours: 24 })
 })
 
+app.post(`${prefix}/reward-delivery`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const profile = await kv.get(`profile:${user.id}`)
+  if (profile?.role !== "customer") return c.json({ error: "Only customers can request delivery." }, 403)
+  if (!(await checkRateLimit("delivery-claim", user.id, 20, 60_000)))
+    return c.json({ error: "Too many requests. Wait a moment and try again." }, 429)
+  const body = await c.req.json().catch(() => null)
+  const businessId = Number(body?.businessId)
+  const rewardId = Number(body?.rewardId)
+  const expectedPoints = Number(body?.expectedPoints)
+  const text = (value: unknown, limit: number) =>
+    typeof value === "string" && value.length <= limit ? cleanText(value, limit) : ""
+  const name = text(body?.name, 120)
+  const phone = text(body?.phone, 32)
+  const address = text(body?.address, 500)
+  const notes = text(body?.notes, 500)
+  const memberPhone = normalizePhone(String(profile.phone ?? ""))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !Number.isSafeInteger(rewardId) || rewardId <= 0 ||
+      !Number.isInteger(expectedPoints) || expectedPoints <= 0 || expectedPoints > 2147483647 ||
+      !validUuid(body?.requestKey) || !memberPhone || !name || !address ||
+      !/^[+\d\s().-]+$/.test(phone) || !/^\d{7,15}$/.test(normalizePhone(phone)) ||
+      (body?.notes != null && (typeof body.notes !== "string" || body.notes.length > 500)))
+    return c.json({ error: "Enter a name, valid phone number, and delivery address. Notes are optional (up to 500 characters)." }, 400)
+  const db = adminClient()
+  if (!(await activeBusiness(businessId))) {
+    const { data: prior } = await db.from("reward_delivery_requests").select("id")
+      .eq("customer_id", user.id).eq("request_key", body.requestKey).eq("business_id", businessId).maybeSingle()
+    if (!prior) return c.json({ error: "This business isn’t accepting delivery requests." }, 409)
+  }
+  const { data, error } = await db.rpc("perklyn_request_reward_delivery", {
+    p_customer: user.id, p_member_phone: memberPhone, p_business: businessId, p_reward: rewardId, p_expected_points: expectedPoints,
+    p_request: body.requestKey, p_name: name, p_phone: phone, p_address: address, p_notes: notes,
+  })
+  if (error) {
+    if (error.message === "delivery_not_a_member") return c.json({ error: "You aren’t connected to this business." }, 403)
+    if (error.message === "delivery_not_available") return c.json({ error: "This reward is no longer available for delivery." }, 409)
+    if (error.message === "delivery_insufficient_points") return c.json({ error: "You don’t have enough points for this reward." }, 409)
+    if (error.message === "delivery_points_changed") return c.json({ error: "The reward’s point cost changed. Close this form and reopen it to review the new cost." }, 409)
+    if (error.message === "delivery_request_mismatch") return c.json({ error: "This request was already used for another reward." }, 409)
+    console.error("Reward delivery request failed", error.code)
+    return c.json({ error: "Unable to confirm delivery. Retry in this form to avoid submitting twice." }, 503)
+  }
+  return c.json(data)
+})
+
+app.get(`${prefix}/reward-delivery/history/:id`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.param("id"))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0) return c.json({ error: "Invalid business." }, 400)
+  const { data, error } = await adminClient().from("reward_delivery_requests")
+    .select("id,reward_title,points,created_at")
+    .eq("customer_id", user.id).eq("business_id", businessId).order("created_at", { ascending: false }).limit(50)
+  if (error) return c.json({ error: "Unable to load delivery history." }, 503)
+  return c.json({ requests: data })
+})
+
+app.get(`${prefix}/business/:id/reward-deliveries`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.param("id"))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, user.id, "loyalty")))
+    return c.json({ error: "You can only view delivery requests for your own active business." }, 403)
+  const db = adminClient()
+  if (c.req.query("unread") === "1") {
+    const { count, error } = await db.from("reward_delivery_requests").select("id", { count: "exact", head: true })
+      .eq("owner_id", user.id).eq("business_id", businessId).is("viewed_at", null)
+    if (error) return c.json({ error: "Unable to load delivery notifications." }, 503)
+    return c.json({ unread: count ?? 0 })
+  }
+  const offset = Number(c.req.query("offset") ?? 0)
+  if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid page." }, 400)
+  const { data, error } = await db.from("reward_delivery_requests")
+    .select("id,reward_title,points,recipient_name,phone,address,notes,created_at,viewed_at")
+    .eq("owner_id", user.id).eq("business_id", businessId)
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 24)
+  if (error) return c.json({ error: "Unable to load delivery requests." }, 503)
+  return c.json({ requests: data })
+})
+
+app.post(`${prefix}/business/:id/reward-deliveries/viewed`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.param("id"))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, user.id, "loyalty")))
+    return c.json({ error: "You can only update your own business’s delivery requests." }, 403)
+  const body = await c.req.json().catch(() => null)
+  const ids = body?.ids
+  if (!Array.isArray(ids) || !ids.length || ids.length > 25 || !ids.every(validUuid))
+    return c.json({ error: "Select valid delivery requests." }, 400)
+  const { error } = await adminClient().from("reward_delivery_requests").update({ viewed_at: new Date().toISOString() })
+    .eq("owner_id", user.id).eq("business_id", businessId).is("viewed_at", null).in("id", ids)
+  if (error) return c.json({ error: "Unable to clear delivery notifications." }, 503)
+  return c.json({ viewed: true })
+})
+
 app.post(`${prefix}/claim-reward`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
@@ -5877,9 +5974,8 @@ app.post(`${prefix}/claim-reward`, async (c) => {
       429,
     )
   const { businessId, rewardId } = await c.req.json()
-  const membership = await kv.get(
-    `pending:${normalizePhone(profile.phone)}:${businessId}`,
-  )
+  const membershipKey = `pending:${normalizePhone(profile.phone)}:${businessId}`
+  const membership = await kv.get(membershipKey)
   if (!membership)
     return c.json({ error: "You are not connected to this business." }, 404)
   const business = await activeBusiness(Number(businessId))
@@ -5892,12 +5988,12 @@ app.post(`${prefix}/claim-reward`, async (c) => {
   const points = Number(reward.points)
   if (!Number.isFinite(points) || points <= 0 || membership.points < points)
     return c.json({ error: "You do not have enough points." }, 400)
-  membership.points -= points
-  membership.updatedAt = new Date().toISOString()
-  await kv.set(
-    `pending:${normalizePhone(profile.phone)}:${businessId}`,
-    membership,
-  )
+  const nextMembership = { ...membership, points: membership.points - points, updatedAt: new Date().toISOString() }
+  const { data: updated, error: updateError } = await adminClient().from("kv_store_3a123995")
+    .update({ value: nextMembership }).eq("key", membershipKey).eq("value", JSON.stringify(membership)).select("key").maybeSingle()
+  if (updateError) return c.json({ error: "Unable to update your points. Try again shortly." }, 503)
+  if (!updated) return c.json({ error: "Your points balance changed. Try again." }, 409)
+  membership.points = nextMembership.points
   const claimCode = crypto
     .randomUUID()
     .replace(/-/g, "")
