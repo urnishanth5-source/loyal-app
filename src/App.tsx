@@ -13,7 +13,7 @@ import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
-import { billingIntervals, catalogInterval, catalogPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
+import { billingIntervals, catalogInterval, catalogPlan, freeSignupPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -60,6 +60,7 @@ const formatSubscriptionPrice = (minorUnits: number, currency = "USD") =>
   }).format(minorUnits / 100)
 const requestedPlan = () => {
   const params = new URLSearchParams(window.location.search)
+  if (params.get("plan") === freeSignupPlan) return { slug: freeSignupPlan, interval: null }
   const plan = catalogPlan(params.get("plan"))
   const interval = params.get("interval")
   return plan && catalogInterval(interval) ? { slug: plan.slug, interval } : null
@@ -490,7 +491,14 @@ function PricingPage() {
             )
           })}
         </div>
-        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in US dollars. Any applicable tax is shown before payment. Subscriptions renew automatically until cancelled.</p>
+        <article className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[#e6d7ef] bg-white p-6 sm:p-7">
+          <div>
+            <h2 className="text-2xl font-extrabold tracking-tight">Free · $0</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#574363]">Get all Perklyn features after a one-time $0 Dodo checkout. No recurring charge.</p>
+          </div>
+          <a className={`inline-flex min-h-11 items-center rounded-xl border border-[#cdb1de] px-4 text-sm font-bold text-[#582082] hover:bg-[#f3eaf8] ${focus}`} href="/?plan=free">Start free</a>
+        </article>
+        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in US dollars. Any applicable tax is shown before payment. Paid subscriptions renew automatically until cancelled.</p>
       </main>
     </div>
   )
@@ -1249,6 +1257,7 @@ function SignIn({
   const [selectedTierPriceId, setSelectedTierPriceId] = useState("")
   const [tiersLoading, setTiersLoading] = useState(false)
   const [paidSignupResumeToken, setPaidSignupResumeToken] = useState("")
+  const [freeAvailable, setFreeAvailable] = useState(false)
   const [accountName, setAccountName] = useState("")
   const [businessName, setBusinessName] = useState("")
   const [phone, setPhone] = useState("+91")
@@ -1263,16 +1272,18 @@ function SignIn({
   useEffect(() => {
     if (role !== "business" || !showSignup) return
     setTiersLoading(true)
-    apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers")
-      .then(({ tiers }) => {
+    apiRequest<{ tiers: SubscriptionTier[]; freeAvailable?: boolean }>("/subscription/tiers")
+      .then(({ tiers, freeAvailable }) => {
         setSubscriptionTiers(tiers)
+        setFreeAvailable(Boolean(freeAvailable))
         const requested = requestedPlan()
         const price = requested
           ? tiers.find((tier) => tier.slug === requested.slug)?.prices.find((item) => item.interval === requested.interval)
           : tiers.flatMap((tier) => tier.prices)[0]
-        setSelectedTierPriceId(price?.id ?? "")
-        setSignupMethod(tiers.length || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
-        if (requested && !price && tiers.length) setAuthMessage("The selected plan isn’t available for checkout yet. You can choose another available plan below.")
+        const selectedFree = freeAvailable && (requested?.slug === freeSignupPlan || (!requested && !price))
+        setSelectedTierPriceId(selectedFree ? freeSignupPlan : price?.id ?? "")
+        setSignupMethod(tiers.length || freeAvailable || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
+        if (requested && !price && !selectedFree) setAuthMessage("The selected plan isn’t available for checkout yet.")
       })
       .catch((error) => {
         if (!sessionStorage.getItem(paidSignupKey)) setSignupMethod("code")
@@ -1379,11 +1390,11 @@ function SignIn({
           return
         }
         if (!selectedTierPriceId)
-          throw new Error("Choose a subscription plan.")
+          throw new Error("Choose a business plan.")
         const checkout = await apiRequest<DodoCheckout & { token: string }>("/business-signup/preflight", {
           method: "POST",
           body: JSON.stringify({ name: accountName.trim(), businessName: businessName.trim(), phone,
-            email: email.trim(), tierPriceId: selectedTierPriceId }),
+            email: email.trim(), ...(selectedTierPriceId === freeSignupPlan ? { freeSignup: true } : { tierPriceId: selectedTierPriceId }) }),
         })
         sessionStorage.setItem(paidSignupKey, checkout.token)
         window.location.assign(checkout.checkoutUrl)
@@ -1889,7 +1900,7 @@ function SignIn({
                         )}
                       </div>
                     )}
-                    {subscriptionTiers.length > 0 && !paidSignupResumeToken && (
+                    {(freeAvailable || subscriptionTiers.length > 0) && !paidSignupResumeToken && (
                       <div className="subscription-signup-methods">
                         <button
                           type="button"
@@ -1898,7 +1909,7 @@ function SignIn({
                           }
                           onClick={() => setSignupMethod("subscription")}
                         >
-                          Subscribe online
+                          Sign up online
                         </button>
                         <button
                           type="button"
@@ -1914,15 +1925,23 @@ function SignIn({
                         Loading subscription plans…
                       </div>
                     )}
-                    {!tiersLoading && subscriptionTiers.length === 0 && (
+                    {!tiersLoading && !freeAvailable && subscriptionTiers.length === 0 && (
                       <div className="subscription-signup-note">
                         Online subscriptions are coming soon. Businesses with a
                         private access code can continue below.
                       </div>
                     )}
-                    {signupMethod === "subscription" &&
-                      subscriptionTiers.length > 0 && (
+                    {signupMethod === "subscription" && !paidSignupResumeToken &&
+                      (freeAvailable || subscriptionTiers.length > 0) && (
                         <div className="subscription-tier-options">
+                          {freeAvailable && <button type="button"
+                            aria-pressed={selectedTierPriceId === freeSignupPlan}
+                            className={selectedTierPriceId === freeSignupPlan ? "active" : ""}
+                            onClick={() => setSelectedTierPriceId(freeSignupPlan)}>
+                            <span><span className="subscription-tier-heading"><b>Free</b></span>
+                              <small>Full access after a one-time checkout. No recurring charge.</small></span>
+                            <b>$0</b>
+                          </button>}
                           {subscriptionTiers.flatMap((tier) =>
                             tier.prices.map((price) => (
                               <button

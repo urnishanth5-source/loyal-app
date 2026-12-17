@@ -1,4 +1,4 @@
-import { dodoSnapshot, isInitialDodoPayment, paidDodoPeriod, providerUrl, validateDodoProduct, verifyDodoWebhook } from "./dodo.ts"
+import { dodoSnapshot, isFreeDodoPayment, isInitialDodoPayment, paidDodoPeriod, providerUrl, validateDodoProduct, verifyDodoWebhook } from "./dodo.ts"
 import { Hono } from "npm:hono@4.13.14"
 import { registerDodoRoutes } from "./dodo_routes.ts"
 import { matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
@@ -35,6 +35,7 @@ Deno.test("Only the fixed public prices are accepted for new checkout", () => {
     assert(!matchesCatalogPrice(plan.slug, "annual", "USD", plan.monthly))
   }
   assert(!matchesCatalogPrice("pro", "monthly", "INR", 2500))
+  assert(!matchesCatalogPrice("pro", "monthly", "USD", 2500))
   assert(!matchesCatalogPrice("custom", "monthly", "USD", 1000))
 })
 
@@ -49,6 +50,18 @@ Deno.test("Dodo initial access requires the paid checkout, intended product and 
   assert(!isInitialDodoPayment(attempt, { ...payment, checkout_session_id: "cks_other" }, subscription, 1000))
   assert(!isInitialDodoPayment(attempt, payment, { ...subscription, product_id: "pdt_other" }, 1000))
   assert(!isInitialDodoPayment(attempt, payment, { ...subscription, status: "pending" }, 1000))
+})
+
+Deno.test("Free accounts require a verified one-time $0 payment tied to their signup", () => {
+  const attempt = { id: "attempt", free_signup: true, signup_id: "signup", session_id: "cks_1", product_id: "pdt_free" }
+  const payment = { checkout_session_id: "cks_1", metadata: { perklyn_attempt_id: "attempt" },
+    status: "succeeded", currency: "USD", total_amount: 0, product_cart: [{ product_id: "pdt_free", quantity: 1 }] }
+  assert(isFreeDodoPayment(attempt, payment))
+  for (const invalid of [
+    { status: "processing" }, { currency: "INR" }, { total_amount: 100 }, { checkout_session_id: "cks_other" },
+    { metadata: {} }, { subscription_id: "sub_1" }, { product_cart: [{ product_id: "pdt_other", quantity: 1 }] },
+  ]) assert(!isFreeDodoPayment(attempt, { ...payment, ...invalid }))
+  assert(!isFreeDodoPayment({ ...attempt, free_signup: false }, payment))
 })
 
 Deno.test("Renewals only extend paid service and cancellation retains the period", () => {

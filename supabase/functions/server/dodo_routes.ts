@@ -1,6 +1,6 @@
 import {
   appReturnUrl, checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions,
-  dodoSnapshot, dodoWebhookSecret, providerUrl, validateDodoProduct, verifyDodoWebhook,
+  dodoSnapshot, dodoWebhookSecret, freeDodoProduct, providerUrl, validateDodoProduct, verifyDodoWebhook,
 } from "./dodo.ts"
 import { billingIntervals, matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
 
@@ -52,14 +52,16 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const deviceAccounts = await kv.get(`signup-device:${await hashText(device)}`)
       if (deviceAccounts?.accountIds?.length >= 5)
         return c.json({ error: "This device has reached its account limit." }, 429)
-      const price = await priceInput(body.tierPriceId)
+      const isFree = body.freeSignup === true
+      if (isFree && !freeDodoProduct()) return c.json({ error: "Free checkout is not available." }, 503)
+      const price = isFree ? null : await priceInput(body.tierPriceId)
       const token = randomToken()
       const pending: any = dodo.checked(await db().from("pending_business_signups").insert({
         token_hash: await hashText(token), owner_name: name, business_name: businessName, phone, email,
-        tier_price_id: price.id, expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+        tier_price_id: price?.id ?? null, expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
       }).select("id").single())
       const checkout = await dodo.start({
-        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise),
+        priceId: price?.id ?? null, interval: price?.interval, cents: Number(price?.amount_paise ?? 0),
         target: `signup:${await hashText(phone)}`, signupId: pending.id, email, name,
       })
       return c.json({ ...checkout, token })
@@ -95,13 +97,13 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const device = deviceIdentifier(c)
       if (!device) return c.json({ error: "This device could not be verified." }, 400)
       const attempt = await dodo.attemptBy("signup_id", pending.id)
-      if (attempt?.status !== "paid" || !attempt.provider_subscription_id)
+      if (attempt?.status !== "paid" || !attempt.payment_id)
         return c.json({ error: "Dodo has not confirmed this subscription payment yet." }, 409)
-      const subscription = await dodoRequest(`/subscriptions/${encodeURIComponent(attempt.provider_subscription_id)}`)
-      const snapshot = dodoSnapshot(subscription)
-      if (subscription.subscription_id !== attempt.provider_subscription_id || subscription.product_id !== attempt.product_id ||
+      const subscription = attempt.free_signup ? null : await dodoRequest(`/subscriptions/${encodeURIComponent(attempt.provider_subscription_id)}`)
+      const snapshot = subscription ? dodoSnapshot(subscription) : null
+      if (!attempt.free_signup && (subscription?.subscription_id !== attempt.provider_subscription_id || subscription?.product_id !== attempt.product_id ||
           subscription.status !== "active" || subscription.cancel_at_next_billing_date ||
-          !snapshot.p_end || Date.parse(snapshot.p_end) <= Date.now() || !subscription.customer?.customer_id)
+          !snapshot?.p_end || Date.parse(snapshot.p_end) <= Date.now() || !subscription.customer?.customer_id))
         return c.json({ error: "Your payment needs review. Contact support with your Dodo receipt; do not pay again." }, 409)
       if (await kv.get(`login:business:${pending.phone}`))
         return c.json({ error: "This phone is already registered. Contact support with your Dodo receipt." }, 409)
@@ -119,7 +121,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       if (!userId) return c.json({ error: "We couldn't finish account setup. Contact support with your Dodo receipt." }, 409)
       dodo.checked(await db().rpc("perklyn_complete_dodo_signup", {
         p_signup: pending.id, p_user: userId, p_device_key: `signup-device:${await hashText(device)}`,
-        p_customer: subscription.customer.customer_id, p_start: snapshot.p_start, p_end: snapshot.p_end,
+        p_customer: subscription?.customer?.customer_id ?? null, p_start: snapshot?.p_start ?? null, p_end: snapshot?.p_end ?? null,
       }))
       background(sendWelcomeEmail({ userId, name: pending.owner_name, email: pending.email, role: "business" }))
       return c.json({ completed: true }, 201)

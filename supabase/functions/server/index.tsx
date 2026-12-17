@@ -3,7 +3,7 @@ import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
-import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
+import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions, freeDodoProduct } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
 import { catalogPlan, matchesCatalogPrice } from "./subscription_catalog.ts"
 import {
@@ -1188,7 +1188,7 @@ const loadPublishedTiers = async () => {
 }
 
 app.get(`${prefix}/subscription/tiers`, async (c) =>
-  c.json({ tiers: await loadPublishedTiers() }),
+  c.json({ tiers: await loadPublishedTiers(), freeAvailable: checkoutEnabled() && Boolean(freeDodoProduct()) }),
 )
 
 app.get(`${prefix}/admin/businesses`, async (c) => {
@@ -2228,8 +2228,8 @@ app.put(`${prefix}/state`, async (c) => {
           await kv.set(`business-status:${businessId}`, {
             businessId,
             paused: false,
-            billingEnabled: false,
-            accountsEnabled: false,
+            billingEnabled: profile.dodoFreeSignup === true,
+            accountsEnabled: profile.dodoFreeSignup === true,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             updatedBy: "new-business-default",

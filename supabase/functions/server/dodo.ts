@@ -8,6 +8,8 @@ export const dodoMode = () => {
 
 const apiKey = () => (Deno.env.get("DODO_API_KEY") ?? "").trim()
 export const dodoWebhookSecret = () => (Deno.env.get("DODO_PAYMENTS_WEBHOOK_SECRET") ?? "").trim()
+export const freeDodoProduct = () => Deno.env.get("DODO_FREE_PRODUCT_ID")?.trim() ||
+  (dodoMode() === "live" ? "pdt_0NuFwrnIrhVTFfaqJBtOO" : "")
 export const checkoutEnabled = () => {
   if (Deno.env.get("DODO_CHECKOUT_ENABLED") !== "true" || !apiKey() || !dodoWebhookSecret()) return false
   if (dodoMode() === "live") return true
@@ -118,6 +120,15 @@ export const paidDodoPeriod = (payment: any, subscriptionId: string, periodEnd: 
   (payment.service_periods ?? []).some((period: any) => period.subscription_id === subscriptionId &&
     Date.parse(period.ends_at) >= Date.parse(periodEnd))
 
+export const isFreeDodoPayment = (attempt: any, payment: any) =>
+  Boolean(attempt.free_signup && attempt.signup_id && attempt.session_id &&
+    payment.checkout_session_id === attempt.session_id &&
+    payment.metadata?.perklyn_attempt_id === attempt.id &&
+    payment.status === "succeeded" && payment.currency === "USD" && payment.total_amount === 0 &&
+    !payment.subscription_id && !payment.subscription_ids?.length &&
+    payment.product_cart?.length === 1 && payment.product_cart[0]?.product_id === attempt.product_id &&
+    payment.product_cart[0]?.quantity === 1)
+
 export const dodoSubscriptions = (db: () => any) => {
   const checked = <T>(result: { data: T; error: any }): T => {
     if (result.error) {
@@ -136,7 +147,7 @@ export const dodoSubscriptions = (db: () => any) => {
     checked<any>(await db().from("dodo_checkout_attempts").select("*").eq("mode", dodoMode()).eq(column, id).maybeSingle())
 
   const start = async (input: {
-    priceId: string; interval: string; cents: number; target: string;
+    priceId: string | null; interval?: string; cents: number; target: string;
     signupId?: string; subscriptionId?: string; name: string; email: string
   }) => {
     if (!checkoutEnabled()) throw new Error("Paid checkout is not available right now.")
@@ -154,11 +165,21 @@ export const dodoSubscriptions = (db: () => any) => {
         return { checkoutUrl: providerUrl(existing.checkout_url), attemptId: existing.id }
       throw new Error("A checkout is already in progress. Resume it in the original tab or contact support.")
     }
-    const productId = await mapProduct(input.priceId)
-    validateDodoProduct(await dodoRequest(`/products/${encodeURIComponent(productId)}`), productId, input.interval, input.cents)
+    const free = input.priceId === null
+    if (free && (!input.signupId || input.subscriptionId)) throw new Error("Free checkout is for new signup only.")
+    const productId = free ? freeDodoProduct() : await mapProduct(input.priceId!)
+    if (!productId) throw new Error("Free checkout is not configured in this environment.")
+    const product = await dodoRequest(`/products/${encodeURIComponent(productId)}`)
+    if (free) {
+      if (product?.product_id !== productId || product.is_recurring !== false || product.archived || product.archived_at ||
+        product.price?.type !== "one_time_price" || product.price?.currency !== "USD" || product.price?.price !== 0 ||
+        product.price?.pay_what_you_want)
+        throw new Error("The free signup product must be a one-time $0 USD product.")
+    } else validateDodoProduct(product, productId, input.interval!, input.cents)
     const attempt: any = checked(await db().from("dodo_checkout_attempts").insert({
       mode: dodoMode(), target_key: input.target, tier_price_id: input.priceId, product_id: productId,
       signup_id: input.signupId ?? null, business_subscription_id: input.subscriptionId ?? null,
+      ...(free ? { free_signup: true } : {}),
     }).select().single())
     try {
       const session = await dodoRequest("/checkouts", "POST", {
@@ -167,7 +188,7 @@ export const dodoSubscriptions = (db: () => any) => {
         metadata: { perklyn_attempt_id: attempt.id },
         return_url: returnUrl, cancel_url: returnUrl,
         feature_flags: { allow_discount_code: false, allow_currency_selection: false },
-        subscription_data: { trial_period_days: 0 },
+        ...(!free ? { subscription_data: { trial_period_days: 0 } } : {}),
       })
       const checkoutUrl = providerUrl(session.checkout_url)
       if (!session.session_id) throw new Error("Dodo checkout did not return a session.")
@@ -221,6 +242,14 @@ export const dodoSubscriptions = (db: () => any) => {
     if (attempt.status === "pending" && paymentNeedsRetry) return "retry_payment"
     if (session.payment_status !== "succeeded" || !session.payment_id) return attempt.status
     const payment = await dodoRequest(`/payments/${encodeURIComponent(session.payment_id)}`)
+    if (payment.payment_id !== session.payment_id) throw new Error("Payment ID mismatch.")
+    if (attempt.free_signup) {
+      if (!isFreeDodoPayment(attempt, payment)) throw new Error("The free payment does not match this signup.")
+      return checked<string>(await db().rpc("perklyn_confirm_dodo_free_signup", {
+        p_mode: dodoMode(), p_event: eventId ?? null, p_attempt: attempt.id,
+        p_payment: payment.payment_id,
+      }))
+    }
     const id = payment.subscription_id ?? (payment.subscription_ids?.length === 1 ? payment.subscription_ids[0] : null)
     if (!id || payment.payment_id !== session.payment_id) return attempt.status
     const subscription = await dodoRequest(`/subscriptions/${encodeURIComponent(id)}`)
@@ -260,6 +289,10 @@ export const dodoSubscriptions = (db: () => any) => {
         return
       }
       let attemptId = data.metadata?.perklyn_attempt_id
+      if (!attemptId && !subId && paymentId) {
+        const payment = await dodoRequest(`/payments/${encodeURIComponent(paymentId)}`)
+        attemptId = payment.metadata?.perklyn_attempt_id
+      }
       if (!attemptId && subId) {
         const subscription = await dodoRequest(`/subscriptions/${encodeURIComponent(subId)}`)
         attemptId = subscription.metadata?.perklyn_attempt_id
