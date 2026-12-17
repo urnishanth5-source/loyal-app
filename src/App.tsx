@@ -6825,6 +6825,31 @@ function BusinessDashboard({
   )
 }
 
+const walletSnowflakes = Array.from({ length: 36 }, (_, index) => {
+  const duration = 16 + (index * 7) % 13
+  return {
+    id: index,
+    left: `${2 + (index * 37) % 96}%`,
+    size: 2 + (index * 3) % 5,
+    duration: `${duration}s`,
+    delay: `${-duration * (((index * 29) % 97) / 97)}s`,
+    drift: `${(index % 2 === 0 ? 1 : -1) * (14 + (index * 11) % 29)}px`,
+  }
+})
+
+function WalletSnowfall() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-20 overflow-hidden [container-type:size] motion-reduce:hidden">
+      {walletSnowflakes.map(({ id, left, size, duration, delay, drift }) => (
+        <span key={id}
+          className={`absolute -top-2 rounded-full bg-white/85 shadow-[0_0_0_1px_#7953a24d] animate-[wallet-snowfall_linear_infinite] ${id >= 22 ? "hidden sm:block" : ""}`}
+          style={{ left, width: size, height: size, animationDuration: duration, animationDelay: delay, ...{ "--wallet-snow-drift": drift } }}
+        />
+      ))}
+    </div>
+  )
+}
+
 function CustomerDashboard({
   onLogout,
   onNotifications,
@@ -7005,8 +7030,10 @@ function CustomerDashboard({
       )
     }
   }
+  const [snowEnabled, setSnowEnabled] = useState(true)
   return (
     <div className="app-dashboard min-h-screen bg-[#f8f3ff]">
+      {snowEnabled && <WalletSnowfall />}
       <DashboardHeader
         title="My loyalty wallet"
         subtitle="Customer portal"
@@ -7020,7 +7047,14 @@ function CustomerDashboard({
       <main className="dashboard-main">
         <section className="wallet-hero">
           <div className="relative z-10 max-w-[35rem]">
-            <div className="eyebrow text-[#ffaddb]">Your reward wallet</div>
+            <div className="flex flex-wrap items-center gap-x-4">
+              <div className="eyebrow text-[#ffaddb]">Your reward wallet</div>
+              <button type="button" aria-pressed={snowEnabled}
+                onClick={() => setSnowEnabled((enabled) => !enabled)}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-white hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white motion-reduce:hidden">
+                <span aria-hidden="true">❄</span> Snow
+              </button>
+            </div>
             <div className="mt-4 text-[clamp(2.3rem,4vw,3.8rem)] font-extrabold leading-none tracking-[-0.055em]">
               Welcome, {safeProfile.name.split(" ")[0]}.
             </div>

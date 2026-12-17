@@ -5,6 +5,11 @@
   --font-sans: "Poppins", sans-serif;
 }
 
+@keyframes wallet-snowfall {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(var(--wallet-snow-drift), calc(100cqh + 16px), 0); }
+}
+
 * {
   box-sizing: border-box;
 }
