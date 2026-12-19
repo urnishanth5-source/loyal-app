@@ -18,7 +18,33 @@
   </head>
   <body>
     <!-- figma:body-start -->
-    <div id="root"></div>
+    <div id="root">
+      <div id="perklyn-boot" role="status" style="position:fixed;inset:0;display:grid;place-items:center;background:#080808;color:#f8f6f1;font:600 16px system-ui">
+        <div style="text-align:center">
+          <img src="/icons/perklyn-app-v2-96.png" width="72" height="72" alt="" style="display:block;margin:0 auto .6rem">
+          <span style="font:italic 32px Georgia,serif">Perklyn</span>
+        </div>
+        <div id="perklyn-boot-status" style="position:absolute;right:max(1.25rem,env(safe-area-inset-right));bottom:max(1.25rem,env(safe-area-inset-bottom))">Starting · 0% est.</div>
+        <noscript><p>Enable JavaScript to open Perklyn.</p></noscript>
+      </div>
+    </div>
+    <script>
+      const perklynBootTimer = setTimeout(perklynBootError, 20000);
+      function perklynBootError() {
+        const status = document.getElementById('perklyn-boot-status');
+        if (!status) return;
+        clearTimeout(perklynBootTimer);
+        status.textContent = 'Perklyn could not start. ';
+        const retry = document.createElement('a');
+        retry.href = window.location.href;
+        retry.textContent = 'Retry';
+        retry.style.cssText = 'color:inherit;text-decoration:underline;padding:12px;display:inline-block';
+        status.append(retry);
+      }
+      window.addEventListener('error', (event) => {
+        if (event.target instanceof HTMLScriptElement && event.target.type === 'module') perklynBootError();
+      }, true);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
     <!-- figma:body-end -->
   </body>

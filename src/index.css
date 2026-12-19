@@ -10,6 +10,22 @@
   to { transform: translate3d(var(--wallet-snow-drift), calc(100cqh + 16px), 0); }
 }
 
+@keyframes perklyn-write {
+  from { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  to { stroke-dasharray: 1; stroke-dashoffset: 0; }
+}
+
+@keyframes perklyn-pen {
+  0% { offset-distance: 0%; opacity: 1; }
+  96% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
+@keyframes perklyn-logo-finish {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 * {
   box-sizing: border-box;
 }

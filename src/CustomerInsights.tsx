@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { apiRequest } from "./supabase"
+import { InlineLoading } from "./loading/PerklynLoading"
 
 type InsightCustomer = {
   id: number
@@ -371,7 +372,7 @@ export default function CustomerInsights({
               </div>
             </div>
           ) : loadingBilling ? (
-            <div className="insights-loading">Loading billing insights…</div>
+            <div className="insights-loading"><InlineLoading label="Loading billing insights" /></div>
           ) : billingMessage ? (
             <div className="insights-error" role="alert">
               {billingMessage}

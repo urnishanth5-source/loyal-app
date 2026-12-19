@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react"
 import { apiRequest } from "../supabase"
+import { InlineLoading, useScreenLoading } from "../loading/PerklynLoading"
 import { formatInr, rupeesToPaise } from "./calculations"
 import type { GstRateBps } from "./types"
 
@@ -137,6 +138,9 @@ export default function AccountsWorkspace({
   merchant: Merchant
 }) {
   const [data, setData] = useState<AccountsData | null>(null)
+  const [opening, setOpening] = useState(true)
+  const [retry, setRetry] = useState(0)
+  useScreenLoading(opening && !data, "Opening Accounts", 175, Boolean(data))
   const [tab, setTab] = useState<"overview" | "entry" | "journal" | "reports">(
     "overview",
   )
@@ -155,10 +159,12 @@ export default function AccountsWorkspace({
     stock: "",
   })
 
-  const load = async () => {
+  const load = async (signal?: AbortSignal) => {
     const result = await apiRequest<AccountsData>(
       `/billing/accounts?businessId=${merchant.id}`,
+      { signal },
     )
+    if (signal?.aborted) return
     setData(result)
     if (!result.profile) {
       const suggestedStock =
@@ -174,12 +180,16 @@ export default function AccountsWorkspace({
   }
 
   useEffect(() => {
-    load().catch((error) =>
-      setMessage(
-        error instanceof Error ? error.message : "Unable to load accounts.",
-      ),
-    )
-  }, [merchant.id])
+    const controller = new AbortController()
+    setOpening(true)
+    setMessage("")
+    load(AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]))
+      .catch((error) => {
+        if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "Unable to load accounts.")
+      })
+      .finally(() => { if (!controller.signal.aborted) setOpening(false) })
+    return () => controller.abort()
+  }, [merchant.id, retry])
 
   const activeEntries = useMemo(
     () => (data?.entries ?? []).filter((entry) => !entry.voidedAt),
@@ -437,11 +447,11 @@ export default function AccountsWorkspace({
   if (!data)
     return (
       <section className="billing-panel accounts-loading">
-        <b>{message ? "Accounts could not load" : "Loading accounts…"}</b>
-        {message && (
+        <b>{opening ? <InlineLoading label="Loading accounts" /> : "Accounts could not load"}</b>
+        {!opening && message && (
           <>
             <span>{message}</span>
-            <button className="btn" type="button" onClick={() => load()}>
+            <button className="btn min-h-11" type="button" onClick={() => setRetry((value) => value + 1)}>
               Try again
             </button>
           </>
@@ -527,7 +537,7 @@ export default function AccountsWorkspace({
         </div>
         {message && <div className="billing-message">{message}</div>}
         <button className="btn" disabled={busy}>
-          {busy ? "Starting…" : "Start accounts"}
+          {busy ? <InlineLoading label="Starting accounts" /> : "Start accounts"}
         </button>
       </form>
     )
@@ -802,7 +812,7 @@ export default function AccountsWorkspace({
             </div>
           )}
           <button className="btn" disabled={busy}>
-            {busy ? "Posting…" : editingId ? "Post correction" : "Post entry"}
+            {busy ? <InlineLoading label="Posting entry" /> : editingId ? "Post correction" : "Post entry"}
           </button>
         </form>
       )}

@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react"
+import { InlineLoading } from "./loading/PerklynLoading"
 
 type ConnectCustomer = {
   id: number
@@ -229,7 +230,7 @@ function ConnectIsland({
                 />
               </label>
               <button disabled={busy} type="submit">
-                {busy ? "Adding…" : "Add customer"}
+                {busy ? <InlineLoading label="Adding customer" /> : "Add customer"}
               </button>
             </form>
           )}
@@ -289,7 +290,7 @@ function ConnectIsland({
                 />
               </label>
               <button disabled={busy || !customerId} type="submit">
-                {busy ? "Issuing…" : "Issue points"}
+                {busy ? <InlineLoading label="Issuing points" /> : "Issue points"}
               </button>
             </form>
           )}
@@ -322,7 +323,7 @@ function ConnectIsland({
                 />
               </label>
               <button disabled={busy} type="submit">
-                {busy ? "Creating…" : "Issue for 5 minutes"}
+                {busy ? <InlineLoading label="Preparing points" /> : "Issue for 5 minutes"}
               </button>
             </form>
           )}

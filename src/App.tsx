@@ -13,6 +13,8 @@ import { apiRequest, supabase } from "./supabase"
 import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
+import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
+import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
 import { RewardDeliveryForm, RewardDeliveryInbox, type DeliveryReceipt, type DeliverySummary } from "./RewardDelivery"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { billingIntervals, catalogInterval, catalogPlan, freeSignupPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
@@ -1244,6 +1246,7 @@ function SignIn({
       password: string
       authorizationCode: string
     },
+    afterSignup?: boolean,
   ) => Promise<{ ok: boolean; message?: string }>
 }) {
   const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" || requestedPlan() ? "business" : null)
@@ -1381,7 +1384,7 @@ function SignIn({
             email: email.trim(),
             password,
             authorizationCode: "",
-          })
+          }, true)
           if (!result.ok)
             setAuthMessage(
               result.message ?? "Unable to sign in after payment.",
@@ -1782,7 +1785,7 @@ function SignIn({
                 type="submit"
                 className="w-full justify-center py-4"
               >
-                {submitting ? "Sending…" : "Email reset link"}{" "}
+                {submitting ? <InlineLoading label="Sending reset link" /> : "Email reset link"}{" "}
                 {!submitting && <Icon name="arrow" size={18} />}
               </Button>
               <button
@@ -1925,7 +1928,7 @@ function SignIn({
                     )}
                     {tiersLoading && (
                       <div className="subscription-signup-note">
-                        Loading subscription plans…
+                        <InlineLoading label="Loading subscription plans" />
                       </div>
                     )}
                     {!tiersLoading && !freeAvailable && subscriptionTiers.length === 0 && (
@@ -2051,7 +2054,7 @@ function SignIn({
                   }`}
                 >
                   {submitting
-                    ? "Please wait…"
+                    ? <InlineLoading label={showSignup ? "Preparing account" : "Signing in"} />
                     : showSignup
                       ? role === "business" &&
                         signupMethod === "subscription"
@@ -2547,7 +2550,7 @@ function BusinessSubscriptionDialog({
           </button>
         </div>
         {busy && !subscription ? (
-          <div className="subscription-dialog-loading">Loading subscription…</div>
+          <div className="subscription-dialog-loading"><InlineLoading label="Loading subscription" /></div>
         ) : (
           <>
             <div
@@ -2959,7 +2962,7 @@ function NotificationPrompt({
         </span>
       </div>
       <Button disabled={busy} onClick={onEnable}>
-        {busy ? "Enabling…" : "Enable"}
+        {busy ? <InlineLoading label="Enabling notifications" /> : "Enable"}
       </Button>
       <button className="prompt-dismiss" onClick={onDismiss}>
         Not now
@@ -3464,7 +3467,7 @@ function NfcManager({
             {supportsNfcWriting() && (
               <Button disabled={busy} onClick={writeCard}>
                 <Icon name="nfc" size={18} />
-                {busy ? "Waiting for card…" : "Write Perklyn card"}
+                {busy ? <InlineLoading label="Waiting for card" /> : "Write Perklyn card"}
               </Button>
             )}
             <div className="nfc-manual">
@@ -3722,7 +3725,7 @@ function NfcClaimDialog({
                 className="w-full justify-center"
                 onClick={claim}
               >
-                {busy ? "Claiming…" : "Claim points"}
+                {busy ? <InlineLoading label="Claiming points" /> : "Claim points"}
                 <Icon name="arrow" size={18} />
               </Button>
             )}
@@ -4670,7 +4673,7 @@ function RfidWorkspace({
                   }
                   type="submit"
                 >
-                  {busy ? "Adding…" : "Confirm Add Points"}
+                  {busy ? <InlineLoading label="Adding points" /> : "Confirm Add Points"}
                 </Button>
               </div>
             </form>
@@ -4777,7 +4780,7 @@ function RfidWorkspace({
                 Cancel
               </Button>
               <Button disabled={busy} onClick={redeemReward}>
-                {busy ? "Redeeming…" : "Confirm Redemption"}
+                {busy ? <InlineLoading label="Redeeming reward" /> : "Confirm Redemption"}
               </Button>
             </div>
           </section>
@@ -7383,7 +7386,7 @@ function CustomerDashboard({
                       <div className="col-span-full flex flex-wrap justify-end gap-2 md:col-auto">
                         <button type="button" className="!min-h-11 !text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126047]"
                           disabled={locked || claimingRewardId !== null} onClick={() => claimReward(reward)}>
-                          {locked ? "More points needed" : claimingRewardId === reward.id ? "Creating code…" : "Claim at store"}
+                          {locked ? "More points needed" : claimingRewardId === reward.id ? <InlineLoading label="Creating code" /> : "Claim at store"}
                         </button>
                         {reward.deliveryEnabled === true && <button type="button"
                           className="!min-h-11 !text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126047]"
@@ -7605,7 +7608,7 @@ function PasswordReset({ onComplete }: { onComplete: () => void }) {
               type="submit"
               className="w-full justify-center py-4"
             >
-              {submitting ? "Updating…" : "Update password"}{" "}
+              {submitting ? <InlineLoading label="Updating password" /> : "Update password"}{" "}
               {!submitting && <Icon name="arrow" size={18} />}
             </Button>
           </form>
@@ -7633,11 +7636,16 @@ function PerklynApp() {
   const [activeRole, setActiveRole] = useState<Role | null>(null)
   const [backendReady, setBackendReady] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [saveSyncError, setSaveSyncError] = useState(false)
+  const [saveAttempt, setSaveAttempt] = useState(0)
+  const startLoading = useLoading()
+  const foreground = useForegroundOperation()
   const [passwordRecovery, setPasswordRecovery] = useState(
     () =>
       window.location.hash.includes("type=recovery") ||
       window.location.search.includes("type=recovery"),
   )
+  useScreenLoading(loading && !passwordRecovery, "Opening Perklyn", 0, !passwordRecovery && backendReady)
   const [notifications, setNotifications] = useState<PerklynNotification[]>([])
   const [notificationPreferences, setNotificationPreferences] =
     useState<NotificationPreferences | null>(null)
@@ -7776,7 +7784,8 @@ function PerklynApp() {
     }
   }
 
-  const loadAccount = async () => {
+  const prepareAccount = async (expectedRole?: Role, signal?: AbortSignal) => {
+    const readSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000)
     const result = await apiRequest<{
       profile: {
         role: Role
@@ -7790,18 +7799,13 @@ function PerklynApp() {
         activities?: Activity[]
         customers?: Customer[]
       } | null
-    }>("/me")
+    }>("/me", { signal: readSignal })
     const role = result.profile.role
-    setActiveRole(role)
-    setProfile({
-      name: result.profile.name,
-      phone: result.profile.phone,
-      isNew: !result.state,
-    })
+    if (expectedRole && role !== expectedRole) throw new Error(`This phone number belongs to a ${role} account.`)
     let connectedBusinesses = result.state?.businesses ?? []
     if (role === "customer") {
       const pending = await apiRequest<{ memberships: ServerMembership[] }>(
-        "/pending-memberships",
+        "/pending-memberships", { signal: readSignal },
       )
       connectedBusinesses = mergeMembershipBusinesses(
         connectedBusinesses,
@@ -7828,21 +7832,24 @@ function PerklynApp() {
       ...business,
       color: normalizeCardColor(business.color),
     }))
-    setBusinessList(connectedBusinesses)
-    setBusinessDirectory((directory) => [
-      ...directory,
-      ...connectedBusinesses.filter(
-        (item) => !directory.some((listed) => listed.id === item.id),
-      ),
-    ])
-    setClaims(result.state?.claims ?? [])
-    setActivities(result.state?.activities ?? [])
-    setCustomers(result.state?.customers ?? [])
-    setPortal(role)
-    setBackendReady(true)
+    return () => {
+      setActiveRole(role)
+      setProfile({ name: result.profile.name, phone: result.profile.phone, isNew: !result.state })
+      setBusinessList(connectedBusinesses)
+      setBusinessDirectory((directory) => [
+        ...directory,
+        ...connectedBusinesses.filter((item) => !directory.some((listed) => listed.id === item.id)),
+      ])
+      setClaims(result.state?.claims ?? [])
+      setActivities(result.state?.activities ?? [])
+      setCustomers(result.state?.customers ?? [])
+      setPortal(role)
+      setBackendReady(true)
+    }
   }
 
   useEffect(() => {
+    const controller = new AbortController()
     const { data: listener } = supabase.auth.onAuthStateChange((event) => {
       if (event === "PASSWORD_RECOVERY") {
         setPasswordRecovery(true)
@@ -7855,15 +7862,18 @@ function PerklynApp() {
         window.location.search.includes("type=recovery")
       if (data.session && !isRecoveryLink) {
         try {
-          await loadAccount()
+          const commit = await prepareAccount(undefined, controller.signal)
+          if (!controller.signal.aborted) commit()
         } catch (error) {
-          console.error("Unable to restore Perklyn session", error)
-          await supabase.auth.signOut()
+          if (!controller.signal.aborted) {
+            console.error("Unable to restore Perklyn session", error)
+            await supabase.auth.signOut()
+          }
         }
       }
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     })
-    return () => listener.subscription.unsubscribe()
+    return () => { controller.abort(); listener.subscription.unsubscribe() }
   }, [])
 
   useEffect(() => {
@@ -7881,7 +7891,10 @@ function PerklynApp() {
 
   useEffect(() => {
     if (!backendReady || portal === "signin") return
+    let finish: ReturnType<typeof startLoading> | undefined
+    let active = true
     const timer = window.setTimeout(() => {
+      finish = startLoading("sync", "Saving changes")
       apiRequest("/state", {
         method: "PUT",
         body: JSON.stringify({
@@ -7890,10 +7903,19 @@ function PerklynApp() {
           activities,
           customers,
         }),
-      }).catch((error) => console.error("Unable to save Perklyn data", error))
+      }).then(() => {
+        if (!active) return
+        finish?.("success")
+        setSaveSyncError(false)
+      }, (error) => {
+        if (!active) return
+        finish?.("failure")
+        setSaveSyncError(true)
+        console.error("Unable to save Perklyn data", error)
+      })
     }, 500)
-    return () => window.clearTimeout(timer)
-  }, [activities, backendReady, businessList, claims, customers, portal])
+    return () => { active = false; window.clearTimeout(timer); finish?.("cancelled") }
+  }, [activities, backendReady, businessList, claims, customers, portal, saveAttempt, startLoading])
 
   useEffect(() => {
     if (!backendReady || !activeRole) return
@@ -7956,28 +7978,58 @@ function PerklynApp() {
       }
     }
     initializeNotifications()
-    const refresh = () => loadNotifications().catch(() => undefined)
+    let notifyPending = false
+    let finishRefresh: ReturnType<typeof startLoading> | undefined
+    const refresh = async () => {
+      if (notifyPending || cancelled) return
+      notifyPending = true
+      finishRefresh = startLoading("sync", "Syncing notifications")
+      try {
+        const { notifications: next, unreadCount: unread } = await apiRequest<{ notifications: PerklynNotification[]; unreadCount: number }>(
+          "/notifications?limit=30", { signal: AbortSignal.timeout(20_000) },
+        )
+        if (cancelled) return
+        setNotifications(next)
+        setUnreadCount(unread)
+        finishRefresh("success")
+      } catch {
+        finishRefresh("failure")
+      } finally {
+        notifyPending = false
+        finishRefresh = undefined
+      }
+    }
     const timer = window.setInterval(refresh, 20_000)
     window.addEventListener("focus", refresh)
     return () => {
       cancelled = true
+      finishRefresh?.("cancelled")
       window.clearInterval(timer)
       window.removeEventListener("focus", refresh)
     }
-  }, [activeRole, backendReady])
+  }, [activeRole, backendReady, startLoading])
 
   useEffect(() => {
     if (!backendReady || activeRole !== "customer") return
+    const controller = new AbortController()
+    let finish: ReturnType<typeof startLoading> | undefined
     const syncMemberships = async () => {
+      if (finish || controller.signal.aborted) return
+      finish = startLoading("sync", "Syncing wallet")
       try {
         const pending = await apiRequest<{ memberships: ServerMembership[] }>(
-          "/pending-memberships",
+          "/pending-memberships", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) },
         )
+        if (controller.signal.aborted) return
         setBusinessList((current) =>
           mergeMembershipBusinesses(current, pending.memberships),
         )
+        finish("success")
       } catch (error) {
-        console.error("Unable to refresh customer balances", error)
+        finish("failure")
+        if (!controller.signal.aborted) console.error("Unable to refresh customer balances", error)
+      } finally {
+        finish = undefined
       }
     }
     const onFocus = () => syncMemberships()
@@ -7985,14 +8037,20 @@ function PerklynApp() {
     window.addEventListener("focus", onFocus)
     syncMemberships()
     return () => {
+      controller.abort()
+      finish?.("cancelled")
       window.clearInterval(timer)
       window.removeEventListener("focus", onFocus)
     }
-  }, [activeRole, backendReady])
+  }, [activeRole, backendReady, startLoading])
 
   useEffect(() => {
     if (!backendReady || activeRole !== "business") return
+    const controller = new AbortController()
+    let finish: ReturnType<typeof startLoading> | undefined
     const syncBusinessActivity = async () => {
+      if (finish || controller.signal.aborted) return
+      finish = startLoading("sync", "Syncing business data")
       try {
         const result = await apiRequest<{
           state: {
@@ -8000,7 +8058,8 @@ function PerklynApp() {
             customers?: Customer[]
             activities?: Activity[]
           } | null
-        }>("/me")
+        }>("/me", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) })
+        if (controller.signal.aborted) return
         const nextBusinesses = result.state?.businesses ?? []
         const nextCustomers = result.state?.customers ?? []
         const nextActivities = result.state?.activities ?? []
@@ -8030,8 +8089,12 @@ function PerklynApp() {
             ? current
             : nextActivities,
         )
+        finish("success")
       } catch (error) {
-        console.error("Unable to refresh business activity", error)
+        finish("failure")
+        if (!controller.signal.aborted) console.error("Unable to refresh business activity", error)
+      } finally {
+        finish = undefined
       }
     }
     const onFocus = () => syncBusinessActivity()
@@ -8039,10 +8102,12 @@ function PerklynApp() {
     window.addEventListener("focus", onFocus)
     syncBusinessActivity()
     return () => {
+      controller.abort()
+      finish?.("cancelled")
       window.clearInterval(timer)
       window.removeEventListener("focus", onFocus)
     }
-  }, [activeRole, backendReady])
+  }, [activeRole, backendReady, startLoading])
 
   const registerPendingCustomer = (customer: Customer, businessId: number) => {
     const business = businessList.find((item) => item.id === businessId)
@@ -8066,13 +8131,17 @@ function PerklynApp() {
       password: string
       authorizationCode: string
     },
+    afterSignup = false,
   ) => {
     const normalizedPhone = details.phone.replace(/\D/g, "")
     try {
+      const success = await foreground.run(creating || afterSignup ? "Setting up your account" : "Signing in",
+        creating || afterSignup ? 0 : SIGN_IN_MINIMUM_MS, async (signal) => {
       if (creating) {
         await apiRequest("/signup", {
           method: "POST",
           body: JSON.stringify({ role, ...details }),
+          signal,
         })
       }
       const session = await apiRequest<{
@@ -8080,12 +8149,14 @@ function PerklynApp() {
         refreshToken: string
       }>("/login", {
         method: "POST",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
         body: JSON.stringify({
           role,
           phone: normalizedPhone,
           password: details.password,
         }),
       })
+      signal.throwIfAborted()
       const { error } = await supabase.auth.setSession({
         access_token: session.accessToken,
         refresh_token: session.refreshToken,
@@ -8093,15 +8164,9 @@ function PerklynApp() {
       if (error) {
         throw new Error(error.message)
       }
-      const account = await apiRequest<{ profile: { role: Role } }>("/me")
-      if (account.profile.role !== role) {
-        await supabase.auth.signOut()
-        throw new Error(
-          `This phone number belongs to a ${account.profile.role} account.`,
-        )
-      }
-      await loadAccount()
-      return { ok: true }
+      return prepareAccount(role, signal)
+      }, (commit) => commit())
+      return { ok: success }
     } catch (error) {
       await supabase.auth.signOut()
       setBackendReady(false)
@@ -8118,6 +8183,7 @@ function PerklynApp() {
   const logout = async () => {
     await supabase.auth.signOut()
     setBackendReady(false)
+    setSaveSyncError(false)
     setActiveRole(null)
     setBusinessList([])
     setBusinessDirectory([])
@@ -8160,15 +8226,7 @@ function PerklynApp() {
         }}
       />
     )
-  if (loading)
-    return (
-      <div className="min-h-screen grid place-items-center bg-[#f8f3ff]">
-        <Brand />
-        <div className="fixed mt-20 text-sm font-bold text-[#6f817a]">
-          Synchronizing Perklyn…
-        </div>
-      </div>
-    )
+  if (loading) return null
   const dashboard =
     portal === "business" && activeRole === "business" ? (
       <BusinessDashboard
@@ -8212,6 +8270,13 @@ function PerklynApp() {
   return (
     <>
       {dashboard}
+      {saveSyncError && portal !== "signin" && (
+        <div role="status" className="fixed bottom-[calc(env(safe-area-inset-bottom)+6rem)] left-4 z-[139] flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2 rounded-2xl bg-[#080808] px-4 py-2 text-sm text-white">
+          Couldn’t confirm that changes synced.
+          <button type="button" className="min-h-11 rounded-lg px-2 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            onClick={() => { setSaveSyncError(false); setSaveAttempt((count) => count + 1) }}>Retry sync</button>
+        </div>
+      )}
       {showNfcClaim && (
         <NfcClaimDialog
           portal={portal}

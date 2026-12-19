@@ -9,6 +9,7 @@ import {
 import { BrowserMultiFormatReader } from "@zxing/browser"
 import JsBarcode from "jsbarcode"
 import { apiRequest } from "./supabase"
+import { InlineLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   calculateBillingTotals,
@@ -933,12 +934,13 @@ export default function BillingWorkspace({
     }
   }, [invoices, salesRange])
 
-  const fetchAllCatalogItems = async () => {
+  const fetchAllCatalogItems = async (signal?: AbortSignal) => {
     const items: CatalogItem[] = []
     const pageSize = 1000
     for (let offset = 0; ; offset += pageSize) {
       const result = await apiRequest<{ items: CatalogItem[] }>(
         `/billing/catalog?businessId=${merchant.id}&status=all&offset=${offset}&limit=${pageSize}`,
+        { signal },
       )
       items.push(...result.items.map((item) => normalizeCatalogItem(item)))
       if (result.items.length < pageSize) break
@@ -989,13 +991,22 @@ export default function BillingWorkspace({
       ),
     )
   }
+  const [initialBilling, setInitialBilling] = useState(true)
+  const [initialBillingError, setInitialBillingError] = useState("")
+  const [billingRetry, setBillingRetry] = useState(0)
+  useScreenLoading(initialBilling, "Opening Billing / POS", 175, !initialBillingError)
   useEffect(() => {
-    let active = true
-    apiRequest<{ settings: BillingSettings | null }>(
-      `/billing/settings?businessId=${merchant.id}`,
-    )
-      .then((result) => {
-        if (!active) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)])
+    setInitialBilling(true)
+    setInitialBillingError("")
+    Promise.all([
+      apiRequest<{ settings: BillingSettings | null }>(`/billing/settings?businessId=${merchant.id}`, { signal }),
+      fetchAllCatalogItems(signal),
+      apiRequest<{ invoices: BillingInvoiceSummary[] }>(`/billing/invoices?businessId=${merchant.id}`, { signal }),
+    ])
+      .then(([result, items, sales]) => {
+        if (controller.signal.aborted) return
         const defaults = emptySettings(merchant.id, merchant.name)
         const loadedSettings = result.settings
           ? normalizeBillingSettings(result.settings, defaults)
@@ -1004,23 +1015,16 @@ export default function BillingWorkspace({
         setSettingsDraft(loadedSettings ?? defaults)
         if (loadedSettings) setPlaceOfSupply(loadedSettings.stateCode)
         setLoadedSettingsBusinessId(merchant.id)
+        setCatalog(items)
+        setInvoices(sales.invoices)
       })
       .catch((error) => {
-        if (active)
-          setMessage(
-            error instanceof Error ? error.message : "Unable to load billing settings.",
-          )
+        if (!controller.signal.aborted)
+          setInitialBillingError(error instanceof Error ? error.message : "Unable to load billing data.")
       })
-    Promise.all([loadCatalog(), loadInvoices()]).catch((error) => {
-      if (active)
-        setMessage(
-          error instanceof Error ? error.message : "Unable to load the catalog or invoices.",
-        )
-    })
-    return () => {
-      active = false
-    }
-  }, [merchant.id])
+      .finally(() => { if (!controller.signal.aborted) setInitialBilling(false) })
+    return () => controller.abort()
+  }, [merchant.id, billingRetry])
   useEffect(() => {
     if (view !== "report" || reportView !== "sold") return
     loadSoldReport().catch((error) =>
@@ -2082,6 +2086,12 @@ export default function BillingWorkspace({
         </nav>
       </header>
       <main className="billing-workspace-main">
+        {initialBillingError && (
+          <div className="billing-message" role="alert">
+            <p>{initialBillingError}</p>
+            <button type="button" className="btn mt-2 min-h-11" onClick={() => setBillingRetry((value) => value + 1)}>Try again</button>
+          </div>
+        )}
         {message && (view !== "settings" || !settingsReady) && (
           <div className="billing-message" role="status">{message}</div>
         )}
@@ -2318,7 +2328,7 @@ export default function BillingWorkspace({
                           placeholder="Optional loyalty customer"
                         />
                         <WorkspaceButton secondary onClick={searchCustomers}>
-                          {busy ? "Searching…" : "Search"}
+                          {busy ? <InlineLoading label="Searching" /> : "Search"}
                         </WorkspaceButton>
                         <WorkspaceButton
                           secondary
@@ -3904,7 +3914,7 @@ export default function BillingWorkspace({
                       Cancel
                     </WorkspaceButton>
                     <WorkspaceButton disabled={busy} onClick={saveInvoiceEdits}>
-                      {busy ? "Saving…" : "Save invoice changes"}
+                      {busy ? <InlineLoading label="Saving invoice" /> : "Save invoice changes"}
                     </WorkspaceButton>
                   </>
                 ) : (
@@ -4380,8 +4390,8 @@ export default function BillingWorkspace({
             )}
           </div>
         )}
-        {view === "settings" && !settingsReady && !message && (
-          <div className="billing-message" role="status">Loading billing settings…</div>
+        {view === "settings" && !settingsReady && initialBilling && (
+          <div className="billing-message"><InlineLoading label="Loading billing settings" /></div>
         )}
         {view === "settings" && settingsReady && (
           <form
@@ -4884,7 +4894,7 @@ export default function BillingWorkspace({
               </div>
             </section>
             <WorkspaceButton type="submit" disabled={busy}>
-              {busy ? "Saving billing settings…" : "Save billing settings"}
+              {busy ? <InlineLoading label="Saving billing settings" /> : "Save billing settings"}
             </WorkspaceButton>
             <div role="status">
               {message && <div className="billing-message">{message}</div>}

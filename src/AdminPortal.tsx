@@ -1,6 +1,8 @@
-import { FormEvent, useEffect, useMemo, useState } from "react"
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { projectId, publicAnonKey } from "../utils/supabase/info"
 import { countryCallingCodes } from "./countryCallingCodes"
+import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
+import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
 
 type AdminBusiness = {
   id: number
@@ -68,8 +70,17 @@ const adminRequest = async <T,>(
     },
   })
   const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(body.error ?? "The admin request failed.")
+  if (!response.ok) throw Object.assign(new Error(body.error ?? "The admin request failed."), { status: response.status })
   return body as T
+}
+
+const fetchAdminData = async (signal?: AbortSignal) => {
+  const timeout = AbortSignal.timeout(20_000)
+  const options = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+  return Promise.all([
+    adminRequest<{ businesses: AdminBusiness[] }>("/admin/businesses", options),
+    adminRequest<{ customers: AdminCustomer[] }>("/admin/customers", options),
+  ])
 }
 
 export default function AdminPortal() {
@@ -86,12 +97,15 @@ export default function AdminPortal() {
   const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
   const [testingDodo, setTestingDodo] = useState(false)
   const [syncingDodo, setSyncingDodo] = useState(false)
-  const [loading, setLoading] = useState(
-    Boolean(sessionStorage.getItem(sessionKey)),
-  )
+  const [loading, setLoading] = useState(false)
+  const [restoring, setRestoring] = useState(() => Boolean(sessionStorage.getItem(sessionKey)))
+  const startLoading = useLoading()
+  const foreground = useForegroundOperation()
+  const refreshing = useRef(false)
   const [authenticated, setAuthenticated] = useState(
     Boolean(sessionStorage.getItem(sessionKey)),
   )
+  useScreenLoading(restoring, "Opening Perklyn Admin", 0, authenticated)
   const [updatingId, setUpdatingId] = useState<number | null>(null)
   const [passwordCustomerId, setPasswordCustomerId] = useState<string | null>(
     null,
@@ -103,24 +117,35 @@ export default function AdminPortal() {
   const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(
     null,
   )
+  const applyAdminData = ([businessResult, customerResult]: Awaited<ReturnType<typeof fetchAdminData>>) => {
+    setBusinesses(businessResult.businesses)
+    setCustomers(customerResult.customers)
+    setAuthenticated(true)
+    setMessage("")
+  }
   const loadAdminData = async () => {
+    if (refreshing.current) return
+    refreshing.current = true
+    const token = sessionStorage.getItem(sessionKey)
+    const finish = startLoading("sync", "Refreshing admin data")
     setLoading(true)
     try {
-      const [businessResult, customerResult] = await Promise.all([
-        adminRequest<{ businesses: AdminBusiness[] }>("/admin/businesses"),
-        adminRequest<{ customers: AdminCustomer[] }>("/admin/customers"),
-      ])
-      setBusinesses(businessResult.businesses)
-      setCustomers(customerResult.customers)
-      setAuthenticated(true)
-      setMessage("")
+      const data = await fetchAdminData()
+      if (token !== sessionStorage.getItem(sessionKey)) { finish("cancelled"); return }
+      applyAdminData(data)
+      finish("success")
     } catch (error) {
-      sessionStorage.removeItem(sessionKey)
-      setAuthenticated(false)
+      finish("failure")
+      if (token !== sessionStorage.getItem(sessionKey)) return
+      if ((error as { status?: number })?.status === 401) {
+        sessionStorage.removeItem(sessionKey)
+        setAuthenticated(false)
+      }
       setMessage(
         error instanceof Error ? error.message : "Unable to load businesses.",
       )
     } finally {
+      refreshing.current = false
       setLoading(false)
     }
   }
@@ -158,30 +183,48 @@ export default function AdminPortal() {
   }
 
   useEffect(() => {
-    if (authenticated) loadAdminData()
+    const controller = new AbortController()
+    if (sessionStorage.getItem(sessionKey)) {
+      fetchAdminData(controller.signal).then((data) => {
+        if (!controller.signal.aborted) applyAdminData(data)
+      }, (error) => {
+        if (controller.signal.aborted) return
+        sessionStorage.removeItem(sessionKey)
+        setAuthenticated(false)
+        setMessage(error instanceof Error ? error.message : "Unable to load admin data.")
+      }).finally(() => { if (!controller.signal.aborted) setRestoring(false) })
+    }
+    return () => controller.abort()
   }, [])
 
   const login = async (event: FormEvent) => {
     event.preventDefault()
+    if (loading) return
     setLoading(true)
     setMessage("")
     try {
+      await foreground.run("Signing in to Perklyn Admin", SIGN_IN_MINIMUM_MS, async (signal) => {
       const country =
         countryCallingCodes.find(
           (option) => option.country === phoneCountry,
         ) ?? countryCallingCodes[0]
       const result = await adminRequest<{ token: string }>("/admin/login", {
         method: "POST",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
         body: JSON.stringify({
           phone: `${country.dial} ${phone}`.trim(),
           password,
         }),
       })
+      signal.throwIfAborted()
       sessionStorage.setItem(sessionKey, result.token)
-      setPassword("")
-      setAuthenticated(true)
-      await loadAdminData()
+      return fetchAdminData(signal)
+      }, (data) => {
+        setPassword("")
+        applyAdminData(data)
+      })
     } catch (error) {
+      sessionStorage.removeItem(sessionKey)
       setMessage(error instanceof Error ? error.message : "Unable to sign in.")
       setAuthenticated(false)
     } finally {
@@ -633,7 +676,7 @@ export default function AdminPortal() {
         </a>
         <div>
           <button onClick={loadAdminData} disabled={loading}>
-            {loading ? "Refreshing…" : "Refresh"}
+            {loading ? <InlineLoading label="Refreshing" /> : "Refresh"}
           </button>
           <button className="admin-logout" onClick={logout}>
             Sign out
@@ -791,10 +834,10 @@ export default function AdminPortal() {
               </div>
               <div className="flex! flex-wrap gap-2!">
                 <button type="button" disabled={testingDodo || syncingDodo} onClick={testDodoConnection}>
-                  {testingDodo && !syncingDodo ? "Testing…" : "Test connection"}
+                  {testingDodo && !syncingDodo ? <InlineLoading label="Testing connection" /> : "Test connection"}
                 </button>
                 <button type="button" disabled={testingDodo || syncingDodo} onClick={syncDodoProducts}>
-                  {syncingDodo ? "Linking products…" : "Link Dodo products"}
+                  {syncingDodo ? <InlineLoading label="Linking products" /> : "Link Dodo products"}
                 </button>
               </div>
             </section>
@@ -1051,7 +1094,7 @@ export default function AdminPortal() {
                       Show the new password
                     </label>
                     <button disabled={changingPassword} type="submit">
-                      {changingPassword ? "Changing…" : "Save new password"}
+                      {changingPassword ? <InlineLoading label="Changing password" /> : "Save new password"}
                     </button>
                   </form>
                   )}

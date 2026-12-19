@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { apiRequest } from "./supabase"
+import { InlineLoading } from "./loading/PerklynLoading"
 
 export type DeliverySummary = { id: string; reward_title: string; points: number; created_at: string }
 export type DeliveryReceipt = { id: string; title: string; balance: number | null; points: number; createdAt: string }
@@ -90,7 +91,7 @@ export function RewardDeliveryForm({ businessId, reward, name, phone, onClose, o
         </fieldset>
         <p className="text-sm text-[#594369]">Your points are deducted when you confirm. Your delivery details are shared with this business so it can fulfill the request.</p>
         {error && <p role="alert" className="rounded-xl bg-[#fce9ee] p-3 text-sm text-[#81203c]">{error}</p>}
-        <button type="submit" className={`${primary} w-full`} disabled={busy}>{busy ? "Requesting delivery…" : "Confirm reward delivery"}</button>
+        <button type="submit" className={`${primary} w-full`} disabled={busy}>{busy ? <InlineLoading label="Requesting delivery" /> : "Confirm reward delivery"}</button>
       </form>
     </DeliveryIsland>
   )
@@ -148,7 +149,7 @@ export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
             </dl>
           </article>
         ))}
-        {loading && <p role="status" className="text-sm text-[#594369]">Loading delivery requests…</p>}
+        {loading && <p className="text-sm text-[#594369]"><InlineLoading label="Loading delivery requests" /></p>}
         {error && <div className="space-y-2"><p role="alert" className="text-sm text-[#81203c]">{error}</p><button type="button" className={secondary} onClick={() => go(page.offset)}>Retry</button></div>}
         {!loading && !error && requests.length === 0 && <p className="rounded-xl bg-[#f1e7f8] p-4 text-sm text-[#594369]">No delivery requests yet. New requests will appear here when customers choose Reward Delivery.</p>}
         {!loading && !error && hasMore && <button type="button" className={secondary} onClick={() => go(page.offset + 25)}>Load older requests</button>}

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import App from './App'
 import AppChrome from './AppChrome'
 import AdminPortal from './AdminPortal'
+import { LoadingProvider } from './loading/PerklynLoading'
 import './index.css'
 
 const Root = window.location.pathname === '/admin' ? AdminPortal : App
@@ -10,7 +11,7 @@ const Root = window.location.pathname === '/admin' ? AdminPortal : App
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AppChrome>
-      <Root />
+      <LoadingProvider><Root /></LoadingProvider>
     </AppChrome>
   </React.StrictMode>,
 )
