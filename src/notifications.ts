@@ -10,7 +10,7 @@ export type NotificationPreferences = {
 
 export type PerklynNotification = {
   id: string;
-  type: "points_changed" | "reward_claimed" | "reward_verified" | "member_joined" | "business_broadcast" | "nfc_points_claimed";
+  type: "points_changed" | "reward_claimed" | "reward_verified" | "member_joined" | "business_broadcast" | "nfc_points_claimed" | "reward_delivery_sent" | "reward_delivery_refunded";
   category: "loyaltyActivity" | "businessUpdates" | "businessOperations";
   title: string;
   body: string;

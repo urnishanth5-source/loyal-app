@@ -73,6 +73,6 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   ) {
     throw new Error("The deployed Perklyn server is out of date. Redeploy the Supabase edge function from Make Settings, then try again.");
   }
-  if (!response.ok) throw new Error(body.error ?? "The server request failed.");
+  if (!response.ok) throw Object.assign(new Error(body.error ?? "The server request failed."), { status: response.status, body });
   return body as T;
 }

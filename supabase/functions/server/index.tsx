@@ -57,7 +57,7 @@ const checkRateLimit = async (
 
 type NotificationCategory = "loyaltyActivity" | "businessUpdates" | "businessOperations"
 type NotificationPayload = {
-  type: "points_changed" | "reward_claimed" | "reward_verified" | "member_joined" | "business_broadcast" | "nfc_points_claimed"
+  type: "points_changed" | "reward_claimed" | "reward_verified" | "member_joined" | "business_broadcast" | "nfc_points_claimed" | "reward_delivery_sent" | "reward_delivery_refunded"
   category: NotificationCategory
   title: string
   body: string
@@ -279,6 +279,15 @@ const resolveCustomerUser = async (phone: string) => {
   return login?.userId ? { userId: String(login.userId) } : null
 }
 
+const trimInboxNotifications = async (userId: string) => {
+  const retained = await kv.getByPrefix(`notification:${userId}:`)
+  const overflow = retained
+    .sort((a: any, b: any) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(100)
+    .filter((item: any) => item._key)
+  await Promise.all(overflow.map((item: any) => kv.del(item._key)))
+}
+
 const saveInboxNotification = async (
   userId: string,
   payload: NotificationPayload,
@@ -295,15 +304,7 @@ const saveInboxNotification = async (
     _key: key,
   }
   await kv.set(key, notification)
-  const retained = await kv.getByPrefix(`notification:${userId}:`)
-  const overflow = retained
-    .sort((a: any, b: any) =>
-      String(b.createdAt).localeCompare(String(a.createdAt)),
-    )
-    .slice(100)
-    .filter((item: any) => item._key)
-  if (overflow.length > 0)
-    background(Promise.all(overflow.map((item: any) => kv.del(item._key))))
+  background(trimInboxNotifications(userId))
   return notification
 }
 
@@ -2129,6 +2130,11 @@ app.post(`${prefix}/business/:id/broadcast`, async (c) => {
   )
 })
 
+const deliveryRefundAudit = (businessId: number) => kv.getByPrefix(`audit:${businessId}:delivery-refund:`)
+const mergeDeliveryRefundAudit = (activities: any[], refunds: any[]) =>
+  [...activities, ...refunds.filter((refund) => !activities.some((activity) => activity.id === refund.id))]
+    .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))
+
 app.get(`${prefix}/me`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
@@ -2160,6 +2166,27 @@ app.get(`${prefix}/me`, async (c) => {
           subscriptionRestricted: true,
         })),
       ],
+    }
+    // A stale dashboard snapshot can replace the activity cache, not the refund audit or wallet.
+    const currentBusinessId = Number(visibleState.businesses[0]?.id)
+    if (Number.isSafeInteger(currentBusinessId) && currentBusinessId > 0 &&
+        (await kv.get(`business:${currentBusinessId}`))?._ownerId === user.id) {
+      const refunds = await deliveryRefundAudit(currentBusinessId)
+      if (refunds.length) {
+        const refundedPhones = new Set(refunds.map((item: any) => normalizePhone(String(item.phone ?? ""))))
+        const affected = (state.customers ?? []).filter((item: any) => refundedPhones.has(normalizePhone(String(item.phone ?? ""))))
+        const balances = new Map<string, number>()
+        if (affected.length) {
+          const rows = await kv.mget(affected.map((item: any) => `pending:${normalizePhone(String(item.phone ?? ""))}:${currentBusinessId}`))
+          for (const row of rows)
+            if (row.ownerId === user.id) balances.set(normalizePhone(String(row.phone ?? "")), Number(row.points ?? 0))
+        }
+        visibleState.customers = (state.customers ?? []).map((item: any) => {
+          const balance = balances.get(normalizePhone(String(item.phone ?? "")))
+          return balance === undefined ? item : { ...item, points: balance }
+        })
+        visibleState.activities = mergeDeliveryRefundAudit(state.activities ?? [], refunds)
+      }
     }
   }
   return c.json({ profile: resolvedProfile, state: visibleState })
@@ -2258,6 +2285,14 @@ app.put(`${prefix}/state`, async (c) => {
   return c.json({ saved: true })
 })
 
+const writeMembership = async (key: string, value: any, expected: any, keepBalance: boolean) => {
+  const { data, error } = await adminClient().rpc("perklyn_write_membership", {
+    p_key: key, p_value: value, p_expected: expected ?? null, p_keep_balance: keepBalance,
+  })
+  if (error) throw new Error("Unable to save the loyalty membership.")
+  return data === true
+}
+
 app.post(`${prefix}/business/customers`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
@@ -2306,12 +2341,7 @@ app.post(`${prefix}/business/customers`, async (c) => {
       409,
     )
   const updatedAt = new Date().toISOString()
-  await Promise.all([
-    kv.set(`state:${user.id}`, {
-      ...state,
-      customers: [customer, ...customers],
-    }),
-    kv.set(membershipKey, {
+  const savedMembership = await writeMembership(membershipKey, {
       business,
       ownerId: user.id,
       customerName: customer.name,
@@ -2319,8 +2349,9 @@ app.post(`${prefix}/business/customers`, async (c) => {
       points: existingMembership?.points ?? 0,
       reward: customer.reward,
       updatedAt,
-    }),
-  ])
+    }, null, true)
+  if (!savedMembership) return c.json({ error: "This customer is connected to another owner." }, 409)
+  await kv.set(`state:${user.id}`, { ...state, customers: [customer, ...customers] })
   const customerLogin = await resolveCustomerUser(customer.phone)
   await indexBusinessMember(
     businessId,
@@ -2355,7 +2386,7 @@ app.post(`${prefix}/pending-membership`, async (c) => {
       },
       409,
     )
-  await kv.set(membershipKey, {
+  const savedMembership = await writeMembership(membershipKey, {
     business: storedBusiness,
     ownerId: user.id,
     customerName: customer.name,
@@ -2363,7 +2394,8 @@ app.post(`${prefix}/pending-membership`, async (c) => {
     points: existingMembership?.points ?? customer.points ?? 0,
     reward: customer.reward ?? "Welcome reward",
     updatedAt: new Date().toISOString(),
-  })
+  }, null, true)
+  if (!savedMembership) return c.json({ error: "This customer is connected to another owner." }, 409)
   const customerLogin = await resolveCustomerUser(customer.phone)
   await indexBusinessMember(
     Number(business.id),
@@ -2412,6 +2444,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   )
   const customerLogin = await resolveCustomerUser(String(phone))
   let membership = await kv.get(membershipKey)
+  const expectedMembership = membership
   if (membership && membership.ownerId !== user.id)
     return c.json(
       { error: "This customer is not connected to your business." },
@@ -2448,9 +2481,9 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       400,
     )
   const balance = currentBalance + amount
-  membership.points = balance
-  membership.updatedAt = new Date().toISOString()
-  await kv.set(membershipKey, membership)
+  membership = { ...membership, points: balance, updatedAt: new Date().toISOString() }
+  if (!(await writeMembership(membershipKey, membership, expectedMembership, false)))
+    return c.json({ error: "The customer’s balance changed. Try the adjustment again." }, 409)
   const transaction = {
     id: crypto.randomUUID(),
     businessId: numericBusinessId,
@@ -2560,7 +2593,7 @@ app.get(`${prefix}/customer-balance`, async (c) => {
   if (!membership || membership.ownerId !== user.id)
     return c.json({ error: "Customer membership not found." }, 404)
   const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
-  const activities = (ownerState.activities ?? []).filter(
+  const activities = mergeDeliveryRefundAudit(ownerState.activities ?? [], await deliveryRefundAudit(businessId)).filter(
     (activity: any) =>
       Number(activity.businessId) === businessId &&
       normalizePhone(activity.phone) === normalizePhone(phone),
@@ -3494,7 +3527,7 @@ app.post(`${prefix}/billing/customers`, async (c) => {
   const membershipKey = `pending:${normalizedPhone}:${businessId}`
   const membership = await kv.get(membershipKey)
   if (!membership) {
-    await kv.set(membershipKey, {
+    await writeMembership(membershipKey, {
       business,
       ownerId: user.id,
       customerName: customer.name,
@@ -3502,7 +3535,7 @@ app.post(`${prefix}/billing/customers`, async (c) => {
       points: Number(customer.points ?? 0),
       reward: customer.reward ?? "Welcome reward",
       updatedAt: new Date().toISOString(),
-    })
+    }, null, false)
   }
   const customerLogin = await resolveCustomerUser(customer.phone)
   await indexBusinessMember(
@@ -4829,9 +4862,9 @@ app.post(`${prefix}/join-business`, async (c) => {
   if (!business)
     return c.json({ error: "This business QR code is not active." }, 404)
   const key = `pending:${normalizePhone(profile.phone)}:${business.id}`
-  const existing = await kv.get(key)
+  let existing = await kv.get(key)
   if (!existing) {
-    await kv.set(key, {
+    const joined = await writeMembership(key, {
       business,
       ownerId: business._ownerId,
       customerName: profile.name,
@@ -4839,8 +4872,9 @@ app.post(`${prefix}/join-business`, async (c) => {
       points: 0,
       reward: "Welcome reward",
       updatedAt: new Date().toISOString(),
-    })
-    if (business._ownerId) {
+    }, null, false)
+    if (!joined) existing = await kv.get(key)
+    if (joined && business._ownerId) {
       const ownerState = (await kv.get(`state:${business._ownerId}`)) ?? {}
       const customers = Array.isArray(ownerState.customers)
         ? ownerState.customers
@@ -5917,7 +5951,7 @@ app.get(`${prefix}/reward-delivery/history/:id`, async (c) => {
   const businessId = Number(c.req.param("id"))
   if (!Number.isSafeInteger(businessId) || businessId <= 0) return c.json({ error: "Invalid business." }, 400)
   const { data, error } = await adminClient().from("reward_delivery_requests")
-    .select("id,reward_title,points,created_at")
+    .select("id,reward_title,points,created_at,status,resolved_at")
     .eq("customer_id", user.id).eq("business_id", businessId).order("created_at", { ascending: false }).limit(50)
   if (error) return c.json({ error: "Unable to load delivery history." }, 503)
   return c.json({ requests: data })
@@ -5939,7 +5973,7 @@ app.get(`${prefix}/business/:id/reward-deliveries`, async (c) => {
   const offset = Number(c.req.query("offset") ?? 0)
   if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid page." }, 400)
   const { data, error } = await db.from("reward_delivery_requests")
-    .select("id,reward_title,points,recipient_name,phone,address,notes,created_at,viewed_at")
+    .select("id,reward_title,points,recipient_name,phone,address,notes,created_at,viewed_at,status,resolved_at")
     .eq("owner_id", user.id).eq("business_id", businessId)
     .order("created_at", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 24)
   if (error) return c.json({ error: "Unable to load delivery requests." }, 503)
@@ -5960,6 +5994,41 @@ app.post(`${prefix}/business/:id/reward-deliveries/viewed`, async (c) => {
     .eq("owner_id", user.id).eq("business_id", businessId).is("viewed_at", null).in("id", ids)
   if (error) return c.json({ error: "Unable to clear delivery notifications." }, 503)
   return c.json({ viewed: true })
+})
+
+app.post(`${prefix}/business/:id/reward-deliveries/:requestId/resolve`, async (c) => {
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.param("id"))
+  const requestId = c.req.param("requestId")
+  const body = await c.req.json().catch(() => null)
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !validUuid(requestId) ||
+      (body?.action !== "refund" && body?.action !== "send"))
+    return c.json({ error: "Select a valid delivery action." }, 400)
+  if (!(await ownedBusiness(businessId, user.id, "loyalty")))
+    return c.json({ error: "You can only update deliveries for your own active business." }, 403)
+  const { data, error } = await adminClient().rpc("perklyn_resolve_reward_delivery", {
+    p_owner: user.id, p_business: businessId, p_id: requestId, p_action: body.action,
+  })
+  if (error) {
+    if (error.message === "delivery_not_found") return c.json({ error: "Delivery request not found." }, 404)
+    if (error.message === "delivery_wallet_not_verified")
+      return c.json({ error: "We couldn’t verify the original points wallet. This request is still pending. Contact Perklyn support before returning points manually." }, 409)
+    console.error("Reward delivery resolution failed", error.code)
+    return c.json({ error: "We couldn’t confirm this action. Retry the same action to check the result." }, 503)
+  }
+  const { id, status, resolved_at, balance, applied, conflict, notice } = data
+  const request = { id, status, resolved_at, balance }
+  if (conflict) return c.json({ error: "This request was already resolved. Its current status is shown below.", request }, 409)
+  if (applied && notice) {
+    const customerId = String(notice.userId)
+    background(trimInboxNotifications(customerId))
+    background((async () => {
+      const preferences = await getNotificationPreferences(customerId, "customer")
+      if (preferences.pushEnabled && preferences.loyaltyActivity) await sendPushesToUser(customerId, notice)
+    })())
+  }
+  return c.json({ request })
 })
 
 app.post(`${prefix}/claim-reward`, async (c) => {

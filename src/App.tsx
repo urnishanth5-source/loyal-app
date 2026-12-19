@@ -15,7 +15,7 @@ import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
-import { RewardDeliveryForm, RewardDeliveryInbox, type DeliveryReceipt, type DeliverySummary } from "./RewardDelivery"
+import { deliveryStatusLabel, RewardDeliveryForm, RewardDeliveryInbox, type DeliveryReceipt, type DeliverySummary } from "./RewardDelivery"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { billingIntervals, catalogInterval, catalogPlan, freeSignupPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
 import { countryCallingCodes } from "./countryCallingCodes"
@@ -6951,9 +6951,17 @@ function CustomerDashboard({
     setDeliveryHistoryError(false)
     if (!historyBusinessId) return
     const controller = new AbortController()
-    apiRequest<{ requests: DeliverySummary[] }>(`/reward-delivery/history/${historyBusinessId}`, { signal: controller.signal })
+    let refreshing = false
+    const refresh = () => {
+      if (refreshing || controller.signal.aborted) return
+      refreshing = true
+      apiRequest<{ requests: DeliverySummary[] }>(`/reward-delivery/history/${historyBusinessId}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+      })
       .then(({ requests }) => {
-        if (!controller.signal.aborted) setDeliveryHistory((current) => ({
+        if (controller.signal.aborted) return
+        setDeliveryHistoryError(false)
+        setDeliveryHistory((current) => ({
           businessId: historyBusinessId,
           requests: current.businessId === historyBusinessId
             ? [...requests, ...current.requests.filter((item) => !requests.some((row) => row.id === item.id))].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
@@ -6961,13 +6969,23 @@ function CustomerDashboard({
         }))
       })
       .catch(() => { if (!controller.signal.aborted) setDeliveryHistoryError(true) })
-    return () => controller.abort()
+      .finally(() => { refreshing = false })
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 15_000)
+    window.addEventListener("focus", refresh)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+    }
   }, [historyBusinessId])
   const deliveryClaims = deliveryHistory.businessId === historyBusinessId ? deliveryHistory.requests : []
   const completeDelivery = (businessId: number, receipt: DeliveryReceipt) => {
-    const row = { id: receipt.id, reward_title: receipt.title, points: receipt.points, created_at: receipt.createdAt }
+    const row: DeliverySummary = { id: receipt.id, reward_title: receipt.title, points: receipt.points, created_at: receipt.createdAt, status: "pending", resolved_at: null }
     setDeliveryHistory((current) => ({
-      businessId, requests: [row, ...(current.businessId === businessId ? current.requests.filter((item) => item.id !== row.id) : [])],
+      businessId, requests: [current.requests.find((item) => item.id === row.id && item.resolved_at) ?? row,
+        ...(current.businessId === businessId ? current.requests.filter((item) => item.id !== row.id) : [])],
     }))
     if (receipt.balance !== null) {
       const balance = receipt.balance
@@ -7410,7 +7428,10 @@ function CustomerDashboard({
                   <i><Icon name="gift" size={14} /></i>
                   <div className="min-w-0 [overflow-wrap:anywhere]">
                     <b>{claim.reward_title}</b>
-                    <span className="block text-sm text-[#594369]">Delivery requested · {formatActivityTime(claim.created_at)}</span>
+                    <span className="block text-sm text-[#594369]">
+                      {!claim.status || claim.status === "pending" ? "Delivery requested" : deliveryStatusLabel(claim.status)}
+                      {" · "}{formatActivityTime(claim.resolved_at ?? claim.created_at)}
+                    </span>
                   </div>
                   <span>{claim.points} pts</span>
                 </div>
