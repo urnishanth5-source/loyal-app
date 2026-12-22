@@ -143,6 +143,8 @@ type Reward = {
   points: number
   description: string
   deliveryEnabled?: boolean
+  // The existing account-state saver already supports image data under `logo`.
+  logo?: string
 }
 
 type Claim = {
@@ -205,8 +207,10 @@ const normalizeCardColor = (color: string) =>
   legacyCardColors[color] ?? color ?? cardColors[0].value
 
 const maxBusinessLogoLength = 100_000
+const maxRewardImageLength = 18_000
+const rewardImageBudget = 180_000
 
-const resizeBusinessLogo = (file: File) =>
+const resizeBusinessLogo = (file: File, forReward = false) =>
   new Promise<string>((resolve, reject) => {
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       reject(new Error("Choose a PNG, JPG, or WebP image."))
@@ -236,14 +240,17 @@ const resizeBusinessLogo = (file: File) =>
       }
 
       try {
-        const preferred = encode(320, 0.78)
-        const logo =
-          preferred.length <= maxBusinessLogoLength
-            ? preferred
-            : encode(192, 0.65)
-        if (logo.length > maxBusinessLogoLength)
+        const limit = forReward ? maxRewardImageLength : maxBusinessLogoLength
+        const sizes = forReward ? [[480, 0.76], [360, 0.68], [260, 0.6], [160, 0.55]] : [[320, 0.78], [192, 0.65]]
+        let logo = ""
+        for (const [size, quality] of sizes) {
+          logo = encode(size, quality)
+          if (logo.length <= limit) break
+        }
+        if (logo.length > limit)
           throw new Error(
-            "This image is too detailed. Choose a simpler or smaller logo.",
+            forReward ? "This image is too detailed. Choose a simpler or smaller image."
+              : "This image is too detailed. Choose a simpler or smaller logo.",
           )
         resolve(logo)
       } catch (error) {
@@ -260,6 +267,49 @@ const resizeBusinessLogo = (file: File) =>
     }
     image.src = objectUrl
   })
+
+function RewardThumbnail({ logo, title, expandable = false }: { logo?: string; title: string; expandable?: boolean }) {
+  const [failed, setFailed] = useState(false)
+  const [previewFailed, setPreviewFailed] = useState(false)
+  const [open, setOpen] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const node = dialog.current
+    node?.showModal()
+    return () => node?.close()
+  }, [open])
+  if (!logo || failed) return <i aria-hidden="true"><Icon name="gift" size={18} /></i>
+
+  const thumb = <img src={logo} alt="" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+  if (!expandable) return <span className="size-11 shrink-0 overflow-hidden rounded-lg bg-[#f1e7f8]">{thumb}</span>
+
+  return (
+    <>
+      <button type="button" aria-label={`Enlarge image for ${title}`} aria-haspopup="dialog"
+        onClick={() => { setPreviewFailed(false); setOpen(true) }}
+        className="!size-12 !min-h-12 !w-12 shrink-0 self-center overflow-hidden !rounded-xl !border !border-[#d9c7e7] !bg-[#f1e7f8] !p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]">
+        {thumb}
+      </button>
+      {open && (
+        <dialog ref={dialog} aria-label={`${title} image preview`}
+          onCancel={(event) => { event.preventDefault(); setOpen(false) }}
+          onClick={(event) => { if (event.target === event.currentTarget) setOpen(false) }}
+          className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-auto rounded-3xl border border-[#e5d6ee] bg-white p-4 text-[#301947] shadow-2xl backdrop:bg-[#210f35]/70 sm:p-5">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="min-w-0 break-words text-lg font-extrabold">{title}</h2>
+            <button type="button" onClick={() => setOpen(false)} aria-label="Close image preview"
+              className="!size-11 !w-11 shrink-0 !rounded-xl !bg-[#512779] !p-0 !text-xl !text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]">×</button>
+          </div>
+          {previewFailed
+            ? <p role="status" className="rounded-xl bg-[#f1e7f8] p-4 text-sm text-[#512779]">The reward image couldn’t be loaded.</p>
+            : <img src={logo} alt={`${title} reward`} onError={() => setPreviewFailed(true)}
+                className="mx-auto block max-h-[65dvh] w-full rounded-xl object-contain" />}
+        </dialog>
+      )}
+    </>
+  )
+}
 
 type ServerMembership = {
   business: Business
@@ -4887,6 +4937,10 @@ function BusinessDashboard({
   const [rewardPoints, setRewardPoints] = useState("250")
   const [rewardDescription, setRewardDescription] = useState("")
   const [rewardDeliveryEnabled, setRewardDeliveryEnabled] = useState(false)
+  const [rewardImage, setRewardImage] = useState("")
+  const [rewardImageError, setRewardImageError] = useState("")
+  const [rewardImageLoading, setRewardImageLoading] = useState(false)
+  const rewardImageRequest = useRef(0)
   const [newName, setNewName] = useState("")
   const [newPhone, setNewPhone] = useState("")
   const [addCustomerError, setAddCustomerError] = useState("")
@@ -5281,22 +5335,54 @@ function BusinessDashboard({
     setRewardPoints("250")
     setRewardDescription("")
     setRewardDeliveryEnabled(false)
+    clearRewardImage()
+  }
+  const clearRewardImage = () => {
+    ++rewardImageRequest.current
+    setRewardImage("")
+    setRewardImageError("")
+    setRewardImageLoading(false)
+  }
+  const chooseRewardImage = async (file: File) => {
+    const request = ++rewardImageRequest.current
+    setRewardImageError("")
+    setRewardImageLoading(true)
+    try {
+      const logo = await resizeBusinessLogo(file, true)
+      if (request === rewardImageRequest.current) setRewardImage(logo)
+    } catch (error) {
+      if (request === rewardImageRequest.current)
+        setRewardImageError(error instanceof Error ? error.message : "Unable to use this image.")
+    } finally {
+      if (request === rewardImageRequest.current) setRewardImageLoading(false)
+    }
   }
   const editReward = (reward: Reward) => {
+    clearRewardImage()
     setEditingRewardId(reward.id)
     setRewardTitle(reward.title)
     setRewardPoints(String(reward.points))
     setRewardDescription(reward.description)
     setRewardDeliveryEnabled(reward.deliveryEnabled === true)
+    setRewardImage(reward.logo ?? "")
   }
   const saveReward = (event: FormEvent) => {
     event.preventDefault()
+    if (rewardImageLoading) return
+    const otherImageLength = businesses.reduce((total, business) => total +
+      business.rewards.reduce((subtotal, reward) =>
+        subtotal + (business.id === merchant.id && reward.id === editingRewardId ? 0 : reward.logo?.length ?? 0), 0), 0)
+    if (rewardImage && otherImageLength + rewardImage.length > rewardImageBudget) {
+      setRewardImageError("Reward images are using too much space. Remove an image from another reward or choose a smaller one.")
+      return
+    }
     const reward: Reward = {
       id: editingRewardId ?? Date.now(),
       title: rewardTitle.trim(),
       points: Number(rewardPoints),
       description: rewardDescription.trim(),
       deliveryEnabled: rewardDeliveryEnabled,
+      ...(rewardImage ? { logo: rewardImage } : {}),
     }
     setBusinesses((items) =>
       items.map((item) =>
@@ -6159,9 +6245,7 @@ function BusinessDashboard({
                     }`}
                     key={reward.id}
                   >
-                    <i>
-                      <Icon name="gift" size={18} />
-                    </i>
+                    <RewardThumbnail key={reward.logo ?? ""} logo={reward.logo} title={reward.title} />
                     <div>
                       <b>{reward.title}</b>
                       <small>
@@ -6209,6 +6293,26 @@ function BusinessDashboard({
                     placeholder="What the customer can redeem in store"
                   />
                 </label>
+                <div className="mt-4 rounded-xl border border-[#d9c7e7] bg-white p-3 text-[#45206f]">
+                  <label className="block text-sm font-bold" htmlFor="reward-image-file">Reward image (optional)</label>
+                  <p id="reward-image-hint" className="mt-1 text-sm text-[#594369]">PNG, JPG, or WebP up to 8 MB. Customers can tap the thumbnail to enlarge it.</p>
+                  <input id="reward-image-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="reward-image-hint"
+                    className="mt-2 block min-h-11 w-full min-w-0 max-w-full rounded-lg text-sm file:mr-2 file:min-h-11 file:rounded-lg file:border-0 file:bg-[#f1e7f8] file:px-3 file:font-semibold file:text-[#512779] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0]
+                      event.currentTarget.value = ""
+                      if (file) void chooseRewardImage(file)
+                    }} />
+                  {rewardImageLoading && <p className="mt-2 text-sm"><InlineLoading label="Preparing image" /></p>}
+                  {rewardImage && (
+                    <div className="mt-2 flex items-center gap-3">
+                      <RewardThumbnail key={rewardImage} logo={rewardImage} title={rewardTitle || "Reward"} />
+                      <button type="button" onClick={clearRewardImage}
+                        className="min-h-11 rounded-lg px-2 text-sm font-semibold text-[#512779] underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]">Remove image</button>
+                    </div>
+                  )}
+                  {rewardImageError && <p role="alert" className="mt-2 text-sm text-[#81203c]">{rewardImageError}</p>}
+                </div>
                 <label className="mt-4 flex min-h-11 items-center gap-3 rounded-xl border border-[#d9c7e7] bg-white px-3 py-2 text-sm font-semibold text-[#45206f]">
                   <input type="checkbox" className="size-5 shrink-0 accent-[#512779] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
                     checked={rewardDeliveryEnabled} onChange={(event) => setRewardDeliveryEnabled(event.target.checked)} />
@@ -6220,7 +6324,7 @@ function BusinessDashboard({
                       Cancel
                     </Button>
                   )}
-                  <Button type="submit" className="flex-1">
+                  <Button type="submit" className="flex-1" disabled={rewardImageLoading}>
                     {editingRewardId ? "Save changes" : "Add reward"}
                     <Icon name={editingRewardId ? "check" : "plus"} size={16} />
                   </Button>
@@ -7393,9 +7497,7 @@ function CustomerDashboard({
                   const locked = selected.points < reward.points
                   return (
                     <div className="customer-reward" key={reward.id}>
-                      <i>
-                        <Icon name="gift" size={19} />
-                      </i>
+                      <RewardThumbnail key={reward.logo ?? ""} logo={reward.logo} title={reward.title} expandable />
                       <div>
                         <b>{reward.title}</b>
                         <p>{reward.description}</p>
