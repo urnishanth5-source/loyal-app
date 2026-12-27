@@ -5,6 +5,7 @@ import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
 import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions, freeDodoProduct } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
+import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
 import { catalogPlan, matchesCatalogPrice } from "./subscription_catalog.ts"
 import {
@@ -1049,6 +1050,9 @@ app.onError((error: any, c) => {
 
 registerWorkerRoutes(app, prefix, {
   adminClient, authenticatedUser, ownedBusiness, kv, requestIdentifier, hashText, randomToken, cleanText, normalizePhone,
+})
+registerStorefrontRoutes(app, prefix, {
+  adminClient, authenticatedUser, ownedBusiness, activeBusiness, checkRateLimit,
 })
 
 app.get(`${prefix}/health`, (c) => c.json({ status: "ok" }))

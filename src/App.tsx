@@ -12,6 +12,7 @@ import { useAppTheme } from "./AppChrome"
 import { apiRequest, checkWorkerAvailability, createWorkerRequest, readBusinessSignInHint, readWorkerToken, rememberBusinessSignIn, setWorkerToken, supabase, workerLogin } from "./supabase"
 import { WorkerAccessSettings, WorkerHistory, WorkerLoginForm, WorkerPoints, staffButton, staffInput, staffLabel, staffPrimary, type WorkerLoginDetails, type WorkerSession } from "./WorkerAccess"
 import BillingWorkspace from "./BillingWorkspace"
+import WebsiteControl from "./storefront/WebsiteControl"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
@@ -4996,6 +4997,7 @@ function BusinessDashboard({
   const [showNfc, setShowNfc] = useState(false)
   const [showRfid, setShowRfid] = useState(false)
   const [showBilling, setShowBilling] = useState(false)
+  const [showWebsite, setShowWebsite] = useState(false)
   const [showAccounts, setShowAccounts] = useState(false)
   const [showConnectPlus, setShowConnectPlus] = useState(false)
   const [showCustomerInsights, setShowCustomerInsights] = useState(false)
@@ -5669,6 +5671,10 @@ function BusinessDashboard({
             >
               <Icon name="card" size={18} />
               Billing / POS
+            </Button>
+            <Button variant="secondary" className="website-control-action !basis-auto" onClick={() => setShowWebsite(true)}>
+              <Icon name="grid" size={18} />
+              Website Control
             </Button>
             <Button variant="secondary" onClick={openAccounts}>
               <Icon name="grid" size={18} />
@@ -6794,6 +6800,12 @@ function BusinessDashboard({
           onDataChanged={syncNfcReporting}
         />
       )}
+      {showWebsite && (
+        <WebsiteControl key={merchant.id} businessId={Number(merchant.id)} onClose={() => {
+          setShowWebsite(false)
+          window.requestAnimationFrame(() => featureIsland.current?.querySelector<HTMLButtonElement>(".website-control-action")?.focus())
+        }} />
+      )}
       {showWorkerHistory && <WorkerHistory business={merchant} onClose={() => {
         setShowWorkerHistory(false)
         featureIsland.current?.querySelector<HTMLButtonElement>(".features-trigger")?.focus()
@@ -7006,6 +7018,12 @@ function BusinessDashboard({
             description: "Create GST bills, accept payments, and award points",
             icon: "card",
             onClick: openBilling,
+          },
+          {
+            label: "Website Control",
+            description: "Build and publish your public storefront",
+            icon: "grid",
+            onClick: () => setShowWebsite(true),
           },
           {
             label: "Accounts",
