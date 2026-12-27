@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   buildThermalReceiptHtml,
-  type ThermalReceiptData,
+  type ThermalInvoiceReceiptData,
 } from "./receiptPrint"
 import type { CalculatedLine } from "./types"
 
@@ -28,8 +28,8 @@ const line = (patch: Partial<CalculatedLine> = {}): CalculatedLine => ({
 })
 
 const receipt = (
-  patch: Partial<ThermalReceiptData> = {},
-): ThermalReceiptData => ({
+  patch: Partial<ThermalInvoiceReceiptData> = {},
+): ThermalInvoiceReceiptData => ({
   seller: {
     legalName: "Example Store",
     gstin: "33ABCDE1234F1Z5",
@@ -68,6 +68,22 @@ const receipt = (
 })
 
 describe("thermal receipt", () => {
+  it.each([58, 80] as const)("uses the %i mm layout for an unpaid estimate without invoice or payment data", (width) => {
+    const html = buildThermalReceiptHtml({ ...receipt(), kind: "estimate" }, width)
+    expect(html).toContain(`@page { size: ${width}mm auto`)
+    expect(html).toContain("PRICE ESTIMATE")
+    expect(html).toContain("UNPAID · NOT A TAX INVOICE")
+    expect(html).toContain("Cotton shirt")
+    expect(html).toContain("Bill discount")
+    expect(html).toContain("CGST")
+    expect(html).toContain("Estimated total")
+    expect(html).toContain("No payment recorded")
+    expect(html).not.toContain('<h2 class="tax-title">TAX INVOICE</h2>')
+    expect(html).not.toContain("INV/2026-27/000001")
+    expect(html).not.toContain("UPI-123")
+    expect(html).not.toContain("Points awarded")
+  })
+
   it("renders a full 80 mm GST receipt", () => {
     const html = buildThermalReceiptHtml(receipt(), 80)
     expect(html).toContain("@page { size: 80mm auto")

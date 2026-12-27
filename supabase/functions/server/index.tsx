@@ -5,6 +5,7 @@ import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
 import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions, freeDodoProduct } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
+import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
 import { catalogPlan, matchesCatalogPrice } from "./subscription_catalog.ts"
 import {
   allSubscriptionCapabilities,
@@ -20,6 +21,7 @@ const adminClient = () =>
   createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    { global: { headers: workerDbHeaders() } },
   )
 const normalizePhone = (phone: string) => phone.replace(/\D/g, "")
 const cleanText = (value: unknown, maxLength: number) =>
@@ -35,6 +37,13 @@ const authenticatedUser = async (c: any) => {
   if (!token) return null
   const { data, error } = await adminClient().auth.getUser(token)
   return error ? null : data.user
+}
+
+const businessOperationActor = async (c: any) => {
+  const worker = currentWorker()
+  if (worker) return { actorType: "worker" as const, actorId: worker.id, businessId: worker.business_id, businessOwnerId: worker.owner_id, capability: currentWorkerCapability() }
+  const user = await authenticatedUser(c)
+  return user ? { actorType: "owner" as const, actorId: user.id, businessOwnerId: user.id } : null
 }
 
 const checkRateLimit = async (
@@ -623,6 +632,7 @@ const currentNfcIssue = async (card: any) => {
     issue?.status === "pending" &&
     new Date(issue.expiresAt).getTime() <= Date.now()
   ) {
+    if (currentWorker()) return { ...issue, status: "expired" }
     const result = await nfcRpc("perklyn_cancel_nfc_issue", {
       p_active_key: `nfc-active:${card.id}`,
       p_issue_key: active.currentIssueKey,
@@ -973,6 +983,9 @@ app.use(
       "Authorization",
       "X-Admin-Token",
       "X-Device-Id",
+      "X-Worker-Operation",
+      "X-Worker-Activity",
+      "X-Worker-Session",
     ],
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     maxAge: 600,
@@ -1032,6 +1045,10 @@ app.onError((error: any, c) => {
     },
     500,
   )
+})
+
+registerWorkerRoutes(app, prefix, {
+  adminClient, authenticatedUser, ownedBusiness, kv, requestIdentifier, hashText, randomToken, cleanText, normalizePhone,
 })
 
 app.get(`${prefix}/health`, (c) => c.json({ status: "ok" }))
@@ -2293,10 +2310,29 @@ const writeMembership = async (key: string, value: any, expected: any, keepBalan
   return data === true
 }
 
+const saveWorkerCustomer = async (business: any, ownerId: string, name: string, phone: string) => {
+  const customer = { id: Date.now(), name, phone, points: 0, reward: "Welcome reward", joined: "Recently" }
+  const { data, error } = await adminClient().rpc("perklyn_worker_save_member", {
+    p_owner: ownerId, p_business: Number(business.id), p_phone: normalizePhone(phone), p_customer: customer,
+    p_membership: { business, ownerId, customerName: name, phone, points: 0, reward: customer.reward, updatedAt: new Date().toISOString() },
+    p_expected: null, p_activity: null,
+  })
+  if (error) throw error
+  if (!data?.ok) return null
+  const login = await resolveCustomerUser(data.customer.phone)
+  await indexBusinessMember(Number(business.id), { phone: data.customer.phone, name: data.customer.name }, login?.userId)
+  if (data.created && login) background(dispatchNotification(login.userId, "customer", {
+    type: "member_joined", category: "loyaltyActivity", title: `Added to ${business.name}`,
+    body: `${business.name} added you to their loyalty program.`, businessId: Number(business.id), businessName: business.name,
+  }))
+  return { customer: { ...data.customer, maskedPhone: maskPhone(data.customer.phone) }, created: Boolean(data.created) }
+}
+
 app.post(`${prefix}/business/customers`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  const profile = await kv.get(`profile:${user.id}`)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
+  const profile = await kv.get(`profile:${businessOwnerId}`)
   if (profile?.role !== "business")
     return c.json({ error: "Only businesses can add customers." }, 403)
   const body = await c.req.json()
@@ -2309,11 +2345,15 @@ app.post(`${prefix}/business/customers`, async (c) => {
     return c.json({ error: "Enter a valid customer phone number." }, 400)
   const business = await ownedBusiness(
     businessId,
-    user.id,
+    businessOwnerId,
     "loyalty",
   )
   if (!business) return c.json({ error: "You do not own this business." }, 403)
-  const state = (await kv.get(`state:${user.id}`)) ?? {}
+  if (actor.actorType === "worker") {
+    const result = await saveWorkerCustomer(business, businessOwnerId, name, phone)
+    return result ? c.json(result, result.created ? 201 : 200) : c.json({ error: "Unable to add this customer." }, 409)
+  }
+  const state = (await kv.get(`state:${businessOwnerId}`)) ?? {}
   const customers = Array.isArray(state.customers) ? state.customers : []
   const existing = customers.find(
     (customer: any) => normalizePhone(customer.phone) === normalizedPhone,
@@ -2333,7 +2373,7 @@ app.post(`${prefix}/business/customers`, async (c) => {
   }
   const membershipKey = `pending:${normalizedPhone}:${businessId}`
   const existingMembership = await kv.get(membershipKey)
-  if (existingMembership && existingMembership.ownerId !== user.id)
+  if (existingMembership && existingMembership.ownerId !== businessOwnerId)
     return c.json(
       {
         error: "This customer is already connected to another business owner.",
@@ -2343,7 +2383,7 @@ app.post(`${prefix}/business/customers`, async (c) => {
   const updatedAt = new Date().toISOString()
   const savedMembership = await writeMembership(membershipKey, {
       business,
-      ownerId: user.id,
+      ownerId: businessOwnerId,
       customerName: customer.name,
       phone: customer.phone,
       points: existingMembership?.points ?? 0,
@@ -2351,7 +2391,7 @@ app.post(`${prefix}/business/customers`, async (c) => {
       updatedAt,
     }, null, true)
   if (!savedMembership) return c.json({ error: "This customer is connected to another owner." }, 409)
-  await kv.set(`state:${user.id}`, { ...state, customers: [customer, ...customers] })
+  await kv.set(`state:${businessOwnerId}`, { ...state, customers: [customer, ...customers] })
   const customerLogin = await resolveCustomerUser(customer.phone)
   await indexBusinessMember(
     businessId,
@@ -2406,12 +2446,13 @@ app.post(`${prefix}/pending-membership`, async (c) => {
 })
 
 app.post(`${prefix}/adjust-points`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  const profile = await kv.get(`profile:${user.id}`)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
+  const profile = await kv.get(`profile:${businessOwnerId}`)
   if (profile?.role !== "business")
     return c.json({ error: "Only businesses can adjust points." }, 403)
-  if (!(await checkRateLimit("points", user.id, 120, 60 * 1000)))
+  if (!(await checkRateLimit("points", businessOwnerId, 120, 60 * 1000)))
     return c.json(
       { error: "Too many point updates. Wait a moment and try again." },
       429,
@@ -2433,19 +2474,21 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   const numericBusinessId = Number(businessId)
   const business = await ownedBusiness(
     numericBusinessId,
-    user.id,
+    businessOwnerId,
     "loyalty",
   )
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   const membershipKey = `pending:${normalizedPhone}:${numericBusinessId}`
-  const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
+  const ownerState = (await kv.get(`state:${businessOwnerId}`)) ?? {}
   const storedCustomer = (ownerState.customers ?? []).find(
     (customer: any) => normalizePhone(customer.phone) === normalizedPhone,
   )
   const customerLogin = await resolveCustomerUser(String(phone))
   let membership = await kv.get(membershipKey)
   const expectedMembership = membership
-  if (membership && membership.ownerId !== user.id)
+  if (actor.actorType === "worker" && !membership)
+    return c.json({ error: "Add this customer to the business before issuing points." }, 404)
+  if (membership && membership.ownerId !== businessOwnerId)
     return c.json(
       { error: "This customer is not connected to your business." },
       403,
@@ -2453,7 +2496,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   if (!membership) {
     membership = {
       business,
-      ownerId: user.id,
+      ownerId: businessOwnerId,
       customerName:
         cleanText(customerName, 120) ||
         cleanText(storedCustomer?.name, 120) ||
@@ -2482,8 +2525,6 @@ app.post(`${prefix}/adjust-points`, async (c) => {
     )
   const balance = currentBalance + amount
   membership = { ...membership, points: balance, updatedAt: new Date().toISOString() }
-  if (!(await writeMembership(membershipKey, membership, expectedMembership, false)))
-    return c.json({ error: "The customer’s balance changed. Try the adjustment again." }, 409)
   const transaction = {
     id: crypto.randomUUID(),
     businessId: numericBusinessId,
@@ -2497,15 +2538,11 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       amount > 0 ? "Points issued by business" : "Manual point adjustment",
     occurredAt: new Date().toISOString(),
   }
-  await kv.set(
-    `audit:${numericBusinessId}:${Date.now()}:${transaction.id}`,
-    transaction,
-  )
-  const updatedCustomer = storedCustomer
+  let updatedCustomer = storedCustomer
     ? { ...storedCustomer, points: balance }
     : {
         id:
-          Number.isSafeInteger(Number(customerId)) && Number(customerId) > 0
+          actor.actorType === "owner" && Number.isSafeInteger(Number(customerId)) && Number(customerId) > 0
             ? Number(customerId)
             : Date.now(),
         name: membership.customerName,
@@ -2514,15 +2551,25 @@ app.post(`${prefix}/adjust-points`, async (c) => {
         reward: membership.reward,
         joined: "Recently",
       }
-  ownerState.customers = storedCustomer
-    ? (ownerState.customers ?? []).map((customer: any) =>
-        normalizePhone(customer.phone) === normalizedPhone
-          ? updatedCustomer
-          : customer,
-      )
-    : [updatedCustomer, ...(ownerState.customers ?? [])]
-  ownerState.activities = [transaction, ...(ownerState.activities ?? [])]
-  await kv.set(`state:${user.id}`, ownerState)
+  if (actor.actorType === "worker") {
+    const { data, error } = await adminClient().rpc("perklyn_worker_save_member", {
+      p_owner: businessOwnerId, p_business: numericBusinessId, p_phone: normalizedPhone, p_customer: updatedCustomer,
+      p_membership: membership, p_expected: expectedMembership, p_activity: transaction,
+    })
+    if (error) throw error
+    if (!data?.ok) return c.json({ error: "The customer’s balance changed. Try the adjustment again." }, 409)
+    updatedCustomer = data.customer
+  } else {
+    if (!(await writeMembership(membershipKey, membership, expectedMembership, false)))
+      return c.json({ error: "The customer’s balance changed. Try the adjustment again." }, 409)
+    await kv.set(`audit:${numericBusinessId}:${Date.now()}:${transaction.id}`, transaction)
+    ownerState.customers = storedCustomer
+      ? (ownerState.customers ?? []).map((customer: any) =>
+          normalizePhone(customer.phone) === normalizedPhone ? updatedCustomer : customer)
+      : [updatedCustomer, ...(ownerState.customers ?? [])]
+    ownerState.activities = [transaction, ...(ownerState.activities ?? [])]
+    await kv.set(`state:${businessOwnerId}`, ownerState)
+  }
   if (customerLogin) {
     background(
       dispatchNotification(customerLogin.userId, "customer", {
@@ -2541,7 +2588,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
       }),
     )
   }
-  return c.json({ balance, transaction, customer: updatedCustomer })
+  return actor.actorType === "worker" ? c.json({ balance }) : c.json({ balance, transaction, customer: updatedCustomer })
 })
 
 app.get(`${prefix}/pending-memberships`, async (c) => {
@@ -2710,10 +2757,11 @@ const catalogResponse = (row: any) => ({
 })
 
 app.get(`${prefix}/billing/settings`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const { data, error } = await adminClient()
     .from("billing_settings")
@@ -2725,11 +2773,12 @@ app.get(`${prefix}/billing/settings`, async (c) => {
 })
 
 app.put(`${prefix}/billing/settings`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const gstin = String(body.gstin ?? "")
     .trim()
@@ -2860,7 +2909,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   }
   const row = {
     business_id: businessId,
-    owner_user_id: user.id,
+    owner_user_id: businessOwnerId,
     legal_name: String(body.legalName).trim().slice(0, 160),
     gstin,
     address_line_1: String(body.addressLine1).trim().slice(0, 200),
@@ -2914,10 +2963,11 @@ app.put(`${prefix}/billing/settings`, async (c) => {
 })
 
 app.get(`${prefix}/billing/catalog`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const query = String(c.req.query("query") ?? "").trim()
   const status = String(c.req.query("status") ?? "active")
@@ -2942,16 +2992,17 @@ app.get(`${prefix}/billing/catalog`, async (c) => {
 })
 
 app.delete(`${prefix}/billing/catalog`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   if (
     !(await checkRateLimit(
       "catalog-delete",
-      `${user.id}:${businessId}`,
+      `${businessOwnerId}:${businessId}`,
       5,
       15 * 60 * 1000,
     ))
@@ -2972,7 +3023,7 @@ app.delete(`${prefix}/billing/catalog`, async (c) => {
     .from("billing_catalog_items")
     .delete()
     .eq("business_id", businessId)
-    .eq("owner_user_id", user.id)
+    .eq("owner_user_id", businessOwnerId)
     .select("id")
   if (error)
     return c.json(
@@ -3064,16 +3115,17 @@ const catalogRow = (
 }
 
 app.post(`${prefix}/billing/catalog`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   try {
     const { data, error } = await adminClient()
       .from("billing_catalog_items")
-      .insert(catalogRow(body, user.id, businessId, crypto.randomUUID()))
+      .insert(catalogRow(body, businessOwnerId, businessId, crypto.randomUUID()))
       .select("*")
       .single()
     if (error) throw error
@@ -3091,11 +3143,12 @@ app.post(`${prefix}/billing/catalog`, async (c) => {
 })
 
 app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : []
   if (rows.length === 0)
@@ -3154,7 +3207,7 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
       try {
         const row = catalogRow(
           input?.item ?? {},
-          user.id,
+          businessOwnerId,
           businessId,
           crypto.randomUUID(),
         )
@@ -3324,11 +3377,12 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
 })
 
 app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : []
   if (rows.length === 0)
@@ -3348,7 +3402,7 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
         .from("billing_catalog_items")
         .select("id")
         .eq("business_id", businessId)
-        .eq("owner_user_id", user.id)
+        .eq("owner_user_id", businessOwnerId)
         .in("id", itemIds.slice(index, index + 100))
       if (error) throw error
       ;(data ?? []).forEach((item: any) => ownedIds.add(String(item.id)))
@@ -3370,7 +3424,7 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
         rowErrors.push("Item ID is duplicated in this workbook.")
       if (itemId) seenIds.add(itemId)
       try {
-        const row = catalogRow(input?.item ?? {}, user.id, businessId, itemId)
+        const row = catalogRow(input?.item ?? {}, businessOwnerId, businessId, itemId)
         if (rowErrors.length === 0) validRows.push({ input, row })
       } catch (error: any) {
         rowErrors.push(error?.message ?? "Invalid catalog item.")
@@ -3401,7 +3455,7 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
             .update(item.row)
             .eq("id", item.row.id)
             .eq("business_id", businessId)
-            .eq("owner_user_id", user.id)
+            .eq("owner_user_id", businessOwnerId)
             .select("*")
             .single()
           if (saveError) {
@@ -3434,14 +3488,15 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
 })
 
 app.put(`${prefix}/billing/catalog/:id`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   try {
-    const row = catalogRow(body, user.id, businessId, c.req.param("id"))
+    const row = catalogRow(body, businessOwnerId, businessId, c.req.param("id"))
     const { data, error } = await adminClient()
       .from("billing_catalog_items")
       .update(row)
@@ -3457,15 +3512,17 @@ app.put(`${prefix}/billing/catalog/:id`, async (c) => {
 })
 
 app.get(`${prefix}/billing/customers`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
   const query = String(c.req.query("query") ?? "")
     .trim()
     .toLowerCase()
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
-  const state = (await kv.get(`state:${user.id}`)) ?? {}
+  const state = (await kv.get(`state:${businessOwnerId}`)) ?? {}
+  if (actor.actorType === "worker" && query.length < 2) return c.json({ customers: [] })
   const customers = (state.customers ?? [])
     .filter(
       (customer: any) =>
@@ -3474,9 +3531,15 @@ app.get(`${prefix}/billing/customers`, async (c) => {
           .toLowerCase()
           .includes(query),
     )
-    .slice(0, 30)
+    .slice(0, actor.actorType === "worker" ? 100 : 30)
+  const results = actor.actorType === "worker"
+    ? (await Promise.all(customers.map(async (customer: any) => {
+        const membership = await kv.get(`pending:${normalizePhone(customer.phone)}:${businessId}`)
+        return membership?.ownerId === businessOwnerId ? { ...customer, points: membership.points } : null
+      }))).filter(Boolean).slice(0, 30)
+    : customers
   return c.json({
-    customers: customers.map((customer: any) => ({
+    customers: results.map((customer: any) => ({
       id: String(customer.id),
       name: customer.name,
       phone: customer.phone,
@@ -3487,11 +3550,12 @@ app.get(`${prefix}/billing/customers`, async (c) => {
 })
 
 app.post(`${prefix}/billing/customers`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id, "billing")
+  const business = await ownedBusiness(businessId, businessOwnerId, "billing")
   if (!business) return c.json({ error: billingAccessMessage }, 403)
   const name = String(body.name ?? "")
     .trim()
@@ -3505,7 +3569,13 @@ app.post(`${prefix}/billing/customers`, async (c) => {
       { error: "Enter a customer name and valid phone number." },
       400,
     )
-  const state = (await kv.get(`state:${user.id}`)) ?? {}
+  if (actor.actorType === "worker") {
+    if (normalizedPhone.length > 15) return c.json({ error: "Enter a valid customer phone number." }, 400)
+    const result = await saveWorkerCustomer(business, businessOwnerId, name, phone)
+    if (!result) return c.json({ error: "Unable to add this customer." }, 409)
+    return c.json({ ...result, customer: { ...result.customer, id: String(result.customer.id) } }, result.created ? 201 : 200)
+  }
+  const state = (await kv.get(`state:${businessOwnerId}`)) ?? {}
   const customers = Array.isArray(state.customers) ? state.customers : []
   let customer = customers.find(
     (item: any) => normalizePhone(item.phone) === normalizedPhone,
@@ -3522,14 +3592,14 @@ app.post(`${prefix}/billing/customers`, async (c) => {
       ),
     }
     state.customers = [customer, ...customers]
-    await kv.set(`state:${user.id}`, state)
+    await kv.set(`state:${businessOwnerId}`, state)
   }
   const membershipKey = `pending:${normalizedPhone}:${businessId}`
   const membership = await kv.get(membershipKey)
   if (!membership) {
     await writeMembership(membershipKey, {
       business,
-      ownerId: user.id,
+      ownerId: businessOwnerId,
       customerName: customer.name,
       phone: customer.phone,
       points: Number(customer.points ?? 0),
@@ -3571,11 +3641,12 @@ app.post(`${prefix}/billing/customers`, async (c) => {
 })
 
 app.post(`${prefix}/billing/quote`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const { data: settings } = await adminClient()
     .from("billing_settings")
@@ -4093,13 +4164,14 @@ app.post(`${prefix}/billing/accounts/entries/:id/void`, async (c) => {
 })
 
 app.post(`${prefix}/billing/invoices`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
-  if (!(await checkRateLimit("billing-finalize", user.id, 120, 60 * 60 * 1000)))
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
+  if (!(await checkRateLimit("billing-finalize", businessOwnerId, 120, 60 * 60 * 1000)))
     return c.json({ error: "Too many billing requests. Try again later." }, 429)
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id, "billing")
+  const business = await ownedBusiness(businessId, businessOwnerId, "billing")
   if (!business) return c.json({ error: billingAccessMessage }, 403)
   const { data: settings, error: settingsError } = await adminClient()
     .from("billing_settings")
@@ -4160,7 +4232,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       : null
     if (membershipKey) {
       membership = await kv.get(membershipKey)
-      if (!membership || membership.ownerId !== user.id)
+      if (!membership || membership.ownerId !== businessOwnerId)
         throw new Error(
           "The selected loyalty customer is no longer connected to this business.",
         )
@@ -4213,7 +4285,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       "perklyn_finalize_billing_invoice",
       {
         p_business_id: businessId,
-        p_owner_user_id: user.id,
+        p_owner_user_id: businessOwnerId,
         p_invoice: {
           id: invoiceId,
           idempotency_key: idempotencyKey,
@@ -4285,26 +4357,40 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
 })
 
 app.get(`${prefix}/billing/invoices`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const query = String(c.req.query("query") ?? "")
     .replace(/[%(),]/g, "")
     .trim()
+  const from = c.req.query("from")
+  const to = c.req.query("to")
+  const hasDateRange = from !== undefined || to !== undefined
+  const offset = Number(c.req.query("offset") ?? 0)
+  const start = Date.parse(from ?? "")
+  const end = Date.parse(to ?? "")
+  if (hasDateRange && (!Number.isFinite(start) || !Number.isFinite(end) || start >= end || !Number.isSafeInteger(offset) || offset < 0))
+    return c.json({ error: "Select a valid invoice date range." }, 400)
   let request = adminClient()
     .from("billing_invoices")
     .select("*")
     .eq("business_id", businessId)
     .order("created_at", { ascending: false })
+  if (hasDateRange)
+    request = request.eq("owner_user_id", businessOwnerId)
+      .gte("created_at", new Date(start).toISOString()).lt("created_at", new Date(end).toISOString())
+      .order("id", { ascending: false })
   if (query)
     request = request.or(
       `invoice_number.ilike.%${query}%,customer_name.ilike.%${query}%,customer_phone.ilike.%${query}%`,
     )
-  const { data, error } = await request.limit(100)
+  const { data, error } = await (hasDateRange ? request.range(offset, offset + 100) : request.limit(100))
   if (error) throw error
-  return c.json({ invoices: (data ?? []).map(invoiceSummaryResponse) })
+  const rows = data ?? []
+  return c.json({ invoices: rows.slice(0, 100).map(invoiceSummaryResponse), ...(hasDateRange ? { nextOffset: rows.length > 100 ? offset + 100 : null } : {}) })
 })
 
 app.get(`${prefix}/billing/insights/customers`, async (c) => {
@@ -4370,10 +4456,11 @@ app.get(`${prefix}/billing/insights/customers`, async (c) => {
 })
 
 app.get(`${prefix}/billing/reports/sold`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
 
   const from = c.req.query("from")
@@ -4474,10 +4561,11 @@ app.get(`${prefix}/billing/reports/sold`, async (c) => {
 })
 
 app.get(`${prefix}/billing/invoices/:id`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const [invoiceResult, itemsResult, paymentsResult, creditsResult] =
     await Promise.all([
@@ -4512,11 +4600,12 @@ app.get(`${prefix}/billing/invoices/:id`, async (c) => {
 })
 
 app.put(`${prefix}/billing/invoices/:id`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const [invoiceResult, itemsResult] = await Promise.all([
     adminClient()
@@ -4647,7 +4736,7 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
       "perklyn_update_billing_invoice",
       {
         p_business_id: businessId,
-        p_owner_user_id: user.id,
+        p_owner_user_id: businessOwnerId,
         p_invoice_id: c.req.param("id"),
         p_lines: rpcLines,
         p_totals: {
@@ -4671,17 +4760,18 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
 })
 
 app.delete(`${prefix}/billing/invoices/:id`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  if (!(await ownedBusiness(businessId, user.id, "billing")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   const { data, error } = await adminClient().rpc(
     "perklyn_delete_billing_invoice",
     {
       p_business_id: businessId,
-      p_owner_user_id: user.id,
+      p_owner_user_id: businessOwnerId,
       p_invoice_id: c.req.param("id"),
     },
   )
@@ -4691,11 +4781,12 @@ app.delete(`${prefix}/billing/invoices/:id`, async (c) => {
 })
 
 app.post(`${prefix}/billing/invoices/:id/credit-notes`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
-  const business = await ownedBusiness(businessId, user.id, "billing")
+  const business = await ownedBusiness(businessId, businessOwnerId, "billing")
   if (!business) return c.json({ error: billingAccessMessage }, 403)
   const { data: invoice, error: invoiceError } = await adminClient()
     .from("billing_invoices")
@@ -4782,7 +4873,7 @@ app.post(`${prefix}/billing/invoices/:id/credit-notes`, async (c) => {
       "perklyn_create_billing_credit_note",
       {
         p_business_id: businessId,
-        p_owner_user_id: user.id,
+        p_owner_user_id: businessOwnerId,
         p_credit_note: {
           id: creditId,
           invoice_id: invoice.id,
@@ -4930,15 +5021,20 @@ app.post(`${prefix}/join-business`, async (c) => {
 })
 
 app.get(`${prefix}/nfc/card`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "nfc")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   const mapping = await kv.get(`nfc-card-business:${businessId}`)
   const card = mapping?.cardId
     ? await kv.get(`nfc-card:${mapping.cardId}`)
     : null
+  if (actor.actorType === "worker")
+    return c.json({ card: card?.status === "active" && card.ownerId === businessOwnerId ? {
+      id: card.id, status: card.status, activatedAt: card.activatedAt,
+    } : null, provision: null })
   const provisions = await kv.getByPrefix("nfc-provision:")
   await Promise.all(
     provisions
@@ -4948,7 +5044,7 @@ app.get(`${prefix}/nfc/card`, async (c) => {
   const provision = provisions.find(
     (item: any) =>
       Number(item.businessId) === businessId &&
-      item.ownerId === user.id &&
+      item.ownerId === businessOwnerId &&
       new Date(item.expiresAt).getTime() > Date.now(),
   )
   return c.json({
@@ -5164,14 +5260,22 @@ app.post(`${prefix}/nfc/card/activate`, async (c) => {
   return c.json({ card: { id: card.id, status: card.status, activatedAt } })
 })
 
+const workerIssueSummary = (issue: any, sessionId: string) => issue ? {
+  id: issue.workerSessionId === sessionId ? issue.id : undefined,
+  status: issue.status, amount: issue.amount, expiresAt: issue.expiresAt,
+  claimedAt: issue.claimedAt,
+  cancellable: issue.workerSessionId === sessionId && issue.status === "pending",
+} : null
+
 app.post(`${prefix}/nfc/issues`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   const amount = Number(body.amount)
   const reason = String(body.reason ?? "").trim()
-  if (!(await ownedBusiness(businessId, user.id, "nfc")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   if (!Number.isInteger(amount) || amount < 1 || amount > 10_000)
     return c.json({ error: "Enter between 1 and 10,000 points." }, 400)
@@ -5180,7 +5284,7 @@ app.post(`${prefix}/nfc/issues`, async (c) => {
   if (
     !(await checkRateLimit(
       "nfc-issue",
-      `${user.id}:${businessId}`,
+      `${businessOwnerId}:${businessId}`,
       30,
       60 * 60 * 1000,
     ))
@@ -5193,15 +5297,16 @@ app.post(`${prefix}/nfc/issues`, async (c) => {
   const card = mapping?.cardId
     ? await kv.get(`nfc-card:${mapping.cardId}`)
     : null
-  if (!card || card.status !== "active" || card.ownerId !== user.id)
+  if (!card || card.status !== "active" || card.ownerId !== businessOwnerId)
     return c.json({ error: "Connect an active NFC card first." }, 400)
   const id = crypto.randomUUID()
   const issue = {
     id,
     cardId: card.id,
     businessId,
-    ownerId: user.id,
+    ownerId: businessOwnerId,
     amount,
+    ...(actor.actorType === "worker" ? { workerSessionId: actor.actorId } : {}),
     ...(reason ? { reason } : {}),
   }
   const result = await nfcRpc("perklyn_create_nfc_issue", {
@@ -5213,21 +5318,22 @@ app.post(`${prefix}/nfc/issues`, async (c) => {
     return c.json(
       {
         error: "An NFC issue is already active.",
-        issue: result.issue,
+        issue: actor.actorType === "worker" ? workerIssueSummary(result.issue, actor.actorId) : result.issue,
         serverNow: new Date().toISOString(),
       },
       409,
     )
   if (result?.result !== "created")
     return c.json({ error: "The NFC card is not active." }, 409)
-  return c.json({ issue: result.issue, serverNow: result.serverNow }, 201)
+  return c.json({ issue: actor.actorType === "worker" ? workerIssueSummary(result.issue, actor.actorId) : result.issue, serverNow: result.serverNow }, 201)
 })
 
 app.get(`${prefix}/nfc/issues/current`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "nfc")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "nfc")))
     return c.json({ error: "You do not own this business." }, 403)
   const mapping = await kv.get(`nfc-card-business:${businessId}`)
   const card = mapping?.cardId
@@ -5235,6 +5341,7 @@ app.get(`${prefix}/nfc/issues/current`, async (c) => {
     : null
   const issue = card ? await currentNfcIssue(card) : null
   if (
+    actor.actorType === "owner" &&
     issue?.status === "claimed" &&
     !(await kv.get(`nfc-reconciled:${issue.id}`))
   ) {
@@ -5252,35 +5359,37 @@ app.get(`${prefix}/nfc/issues/current`, async (c) => {
     card: card
       ? { id: card.id, status: card.status, activatedAt: card.activatedAt }
       : null,
-    issue,
+    issue: actor.actorType === "worker" ? workerIssueSummary(issue, actor.actorId) : issue,
     serverNow: new Date().toISOString(),
   })
 })
 
 app.post(`${prefix}/nfc/issues/:id/cancel`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const issue = await kv.get(`nfc-issue:${c.req.param("id")}`)
   if (
     !issue ||
-    !(await ownedBusiness(Number(issue.businessId), user.id, "nfc")) ||
-    issue.ownerId !== user.id
+    !(await ownedBusiness(Number(issue.businessId), businessOwnerId, "nfc")) ||
+    issue.ownerId !== businessOwnerId ||
+    (actor.actorType === "worker" && issue.workerSessionId !== actor.actorId)
   )
     return c.json({ error: "NFC issue not found." }, 404)
   const result = await nfcRpc("perklyn_cancel_nfc_issue", {
     p_active_key: `nfc-active:${issue.cardId}`,
     p_issue_key: `nfc-issue:${issue.id}`,
-    p_owner_id: user.id,
+    p_owner_id: businessOwnerId,
   })
   if (result?.result !== "cancelled")
     return c.json(
       {
         error: `This issue is already ${result?.result ?? "closed"}.`,
-        issue: result?.issue,
+        issue: actor.actorType === "worker" ? workerIssueSummary(result?.issue, actor.actorId) : result?.issue,
       },
       409,
     )
-  return c.json({ issue: result.issue, serverNow: result.serverNow })
+  return c.json({ issue: actor.actorType === "worker" ? workerIssueSummary(result.issue, actor.actorId) : result.issue, serverNow: result.serverNow })
 })
 
 app.post(`${prefix}/nfc/claim-preview`, async (c) => {
@@ -5426,15 +5535,16 @@ app.post(`${prefix}/nfc/claim`, async (c) => {
 })
 
 app.get(`${prefix}/rfid/cards`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.query("businessId"))
-  if (!(await ownedBusiness(businessId, user.id, "rfid")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "rfid")))
     return c.json({ error: "You do not own this business." }, 403)
   const cards = await kv.getByPrefix(`rfid-card:${businessId}:`)
   return c.json({
     cards: cards
-      .filter((card: any) => card.ownerId === user.id)
+      .filter((card: any) => card.ownerId === businessOwnerId)
       .sort((a: any, b: any) =>
         String(b.activatedAt).localeCompare(String(a.activatedAt)),
       )
@@ -5625,15 +5735,16 @@ app.post(`${prefix}/rfid/cards/activate`, async (c) => {
 })
 
 app.post(`${prefix}/rfid/cards/scan`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const { businessId: rawBusinessId, cardIdentifier: rawIdentifier } =
     await c.req.json()
   const businessId = Number(rawBusinessId)
   const identifier = String(rawIdentifier ?? "")
     .trim()
     .toUpperCase()
-  const business = await ownedBusiness(businessId, user.id, "rfid")
+  const business = await ownedBusiness(businessId, businessOwnerId, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (!validRfidIdentifier(identifier))
     return c.json(
@@ -5646,7 +5757,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
   if (
     !(await checkRateLimit(
       "rfid-scan",
-      `${user.id}:${businessId}`,
+      `${businessOwnerId}:${businessId}`,
       240,
       60 * 60 * 1000,
     ))
@@ -5654,7 +5765,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
     return c.json({ error: "Too many card scans. Wait a moment." }, 429)
   const key = await rfidCardKey(businessId, identifier)
   const card = await kv.get(key)
-  if (!card || card.ownerId !== user.id)
+  if (!card || card.ownerId !== businessOwnerId)
     return c.json(
       {
         status: "not_registered",
@@ -5673,7 +5784,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
   const membership = await kv.get(
     `pending:${normalizePhone(card.phone)}:${businessId}`,
   )
-  if (!membership || membership.ownerId !== user.id)
+  if (!membership || membership.ownerId !== businessOwnerId)
     return c.json(
       {
         status: "customer_lookup_failed",
@@ -5682,8 +5793,12 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
       409,
     )
   const scannedAt = new Date().toISOString()
-  await kv.set(key, { ...card, lastScannedAt: scannedAt })
-  const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
+  if (actor.actorType === "worker") {
+    const { error } = await adminClient().from("kv_store_3a123995").update({ value: { ...card, lastScannedAt: scannedAt } })
+      .eq("key", key).eq("value", JSON.stringify(card)).select("key").single()
+    if (error) return c.json({ error: "The card changed. Scan it again." }, 409)
+  } else await kv.set(key, { ...card, lastScannedAt: scannedAt })
+  const ownerState = (await kv.get(`state:${businessOwnerId}`)) ?? {}
   const lastTransaction = (ownerState.activities ?? []).find(
     (activity: any) =>
       Number(activity.businessId) === businessId &&
@@ -5707,7 +5822,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
       ...reward,
       available: reward.active !== false,
     })),
-    lastTransaction: lastTransaction ?? null,
+    lastTransaction: actor.actorType === "worker" ? null : lastTransaction ?? null,
   })
 })
 
@@ -5735,18 +5850,19 @@ app.post(`${prefix}/rfid/cards/:id/block`, async (c) => {
 })
 
 app.post(`${prefix}/rfid/transactions/add`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   const points = Number(body.points)
   const operationId = String(body.operationId ?? "")
-  const business = await ownedBusiness(businessId, user.id, "rfid")
+  const business = await ownedBusiness(businessId, businessOwnerId, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(
       "rfid-transaction",
-      `${user.id}:${businessId}`,
+      `${businessOwnerId}:${businessId}`,
       120,
       60 * 1000,
     ))
@@ -5758,7 +5874,7 @@ app.post(`${prefix}/rfid/transactions/add`, async (c) => {
     return c.json({ error: "Invalid transaction request." }, 400)
   const cards = await kv.getByPrefix(`rfid-card:${businessId}:`)
   const card = cards.find(
-    (item: any) => item.id === body.cardId && item.ownerId === user.id,
+    (item: any) => item.id === body.cardId && item.ownerId === businessOwnerId,
   )
   if (!card || card.status !== "active")
     return c.json({ error: "Scan an active card before adding points." }, 409)
@@ -5816,17 +5932,18 @@ app.post(`${prefix}/rfid/transactions/add`, async (c) => {
 })
 
 app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const body = await c.req.json()
   const businessId = Number(body.businessId)
   const operationId = String(body.operationId ?? "")
-  const business = await ownedBusiness(businessId, user.id, "rfid")
+  const business = await ownedBusiness(businessId, businessOwnerId, "rfid")
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   if (
     !(await checkRateLimit(
       "rfid-transaction",
-      `${user.id}:${businessId}`,
+      `${businessOwnerId}:${businessId}`,
       120,
       60 * 1000,
     ))
@@ -5844,7 +5961,7 @@ app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
     return c.json({ error: "This reward has an invalid point cost." }, 409)
   const cards = await kv.getByPrefix(`rfid-card:${businessId}:`)
   const card = cards.find(
-    (item: any) => item.id === body.cardId && item.ownerId === user.id,
+    (item: any) => item.id === body.cardId && item.ownerId === businessOwnerId,
   )
   if (!card || card.status !== "active")
     return c.json(
@@ -5958,15 +6075,16 @@ app.get(`${prefix}/reward-delivery/history/:id`, async (c) => {
 })
 
 app.get(`${prefix}/business/:id/reward-deliveries`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.param("id"))
-  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, user.id, "loyalty")))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, businessOwnerId, "loyalty")))
     return c.json({ error: "You can only view delivery requests for your own active business." }, 403)
   const db = adminClient()
   if (c.req.query("unread") === "1") {
     const { count, error } = await db.from("reward_delivery_requests").select("id", { count: "exact", head: true })
-      .eq("owner_id", user.id).eq("business_id", businessId).is("viewed_at", null)
+      .eq("owner_id", businessOwnerId).eq("business_id", businessId).is("viewed_at", null)
     if (error) return c.json({ error: "Unable to load delivery notifications." }, 503)
     return c.json({ unread: count ?? 0 })
   }
@@ -5974,41 +6092,43 @@ app.get(`${prefix}/business/:id/reward-deliveries`, async (c) => {
   if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "Invalid page." }, 400)
   const { data, error } = await db.from("reward_delivery_requests")
     .select("id,reward_title,points,recipient_name,phone,address,notes,created_at,viewed_at,status,resolved_at")
-    .eq("owner_id", user.id).eq("business_id", businessId)
+    .eq("owner_id", businessOwnerId).eq("business_id", businessId)
     .order("created_at", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 24)
   if (error) return c.json({ error: "Unable to load delivery requests." }, 503)
   return c.json({ requests: data })
 })
 
 app.post(`${prefix}/business/:id/reward-deliveries/viewed`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.param("id"))
-  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, user.id, "loyalty")))
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !(await ownedBusiness(businessId, businessOwnerId, "loyalty")))
     return c.json({ error: "You can only update your own business’s delivery requests." }, 403)
   const body = await c.req.json().catch(() => null)
   const ids = body?.ids
   if (!Array.isArray(ids) || !ids.length || ids.length > 25 || !ids.every(validUuid))
     return c.json({ error: "Select valid delivery requests." }, 400)
   const { error } = await adminClient().from("reward_delivery_requests").update({ viewed_at: new Date().toISOString() })
-    .eq("owner_id", user.id).eq("business_id", businessId).is("viewed_at", null).in("id", ids)
+    .eq("owner_id", businessOwnerId).eq("business_id", businessId).is("viewed_at", null).in("id", ids)
   if (error) return c.json({ error: "Unable to clear delivery notifications." }, 503)
   return c.json({ viewed: true })
 })
 
 app.post(`${prefix}/business/:id/reward-deliveries/:requestId/resolve`, async (c) => {
-  const user = await authenticatedUser(c)
-  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const { businessOwnerId } = actor
   const businessId = Number(c.req.param("id"))
   const requestId = c.req.param("requestId")
   const body = await c.req.json().catch(() => null)
   if (!Number.isSafeInteger(businessId) || businessId <= 0 || !validUuid(requestId) ||
       (body?.action !== "refund" && body?.action !== "send"))
     return c.json({ error: "Select a valid delivery action." }, 400)
-  if (!(await ownedBusiness(businessId, user.id, "loyalty")))
+  if (!(await ownedBusiness(businessId, businessOwnerId, "loyalty")))
     return c.json({ error: "You can only update deliveries for your own active business." }, 403)
   const { data, error } = await adminClient().rpc("perklyn_resolve_reward_delivery", {
-    p_owner: user.id, p_business: businessId, p_id: requestId, p_action: body.action,
+    p_owner: businessOwnerId, p_business: businessId, p_id: requestId, p_action: body.action,
   })
   if (error) {
     if (error.message === "delivery_not_found") return c.json({ error: "Delivery request not found." }, 404)

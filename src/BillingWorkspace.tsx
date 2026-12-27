@@ -2,22 +2,27 @@ import {
   ChangeEvent,
   FormEvent,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
 } from "react"
 import { BrowserMultiFormatReader } from "@zxing/browser"
 import JsBarcode from "jsbarcode"
-import { apiRequest } from "./supabase"
+import { apiRequest as ownerApiRequest } from "./supabase"
+import { WorkerAccessSettings } from "./WorkerAccess"
 import { InlineLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
+  billingPercentageDiscountPaise,
   calculateBillingTotals,
   formatInr,
   rupeesToPaise,
 } from "./billing/calculations"
 import { downloadInvoicePdf } from "./billing/invoicePdf"
 import { billingSettingsWereSaved } from "./billing/settingsSave"
+import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
+import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import {
   printThermalReceipt,
   type ThermalReceiptData,
@@ -62,7 +67,8 @@ type SoldReportItem = {
   barcode: string
   customValues: Record<string, string>
 }
-type SalesRange = "today" | "month" | "3months" | "6months" | "year"
+type PresetSalesRange = "today" | "month" | "3months" | "6months" | "year"
+type SalesRange = PresetSalesRange | "custom"
 
 const salesRangeOptions: {
   value: SalesRange
@@ -73,12 +79,13 @@ const salesRangeOptions: {
   { value: "3months", label: "3 months" },
   { value: "6months", label: "6 months" },
   { value: "year", label: "This year" },
+  { value: "custom", label: "Custom dates" },
 ]
 
 const formatUnits = (value: number) =>
   value.toLocaleString("en-IN", { maximumFractionDigits: 3 })
 
-const salesRangeStart = (range: SalesRange, now: Date) => {
+const salesRangeStart = (range: PresetSalesRange, now: Date) => {
   if (range === "today")
     return new Date(now.getFullYear(), now.getMonth(), now.getDate())
   if (range === "month") return new Date(now.getFullYear(), now.getMonth(), 1)
@@ -89,7 +96,7 @@ const salesRangeStart = (range: SalesRange, now: Date) => {
   return new Date(now.getFullYear(), 0, 1)
 }
 
-const createSalesBuckets = (range: SalesRange, now: Date) => {
+const createSalesBuckets = (range: PresetSalesRange, now: Date) => {
   if (range === "today") {
     return Array.from({ length: 8 }, (_, index) => {
       const hour = index * 3
@@ -565,7 +572,7 @@ function WorkspaceButton({
   type = "button",
   secondary = false,
   disabled = false,
-  active = false,
+  active,
 }: {
   children: React.ReactNode
   onClick?: () => void
@@ -582,6 +589,7 @@ function WorkspaceButton({
       }`}
       onClick={onClick}
       disabled={disabled}
+      aria-pressed={active}
     >
       {children}
     </button>
@@ -592,11 +600,25 @@ export default function BillingWorkspace({
   merchant,
   onClose,
   onDataChanged,
+  requestApi: apiRequest = ownerApiRequest,
+  worker = false,
 }: {
   merchant: Merchant
   onClose: () => void
   onDataChanged: () => void
+  requestApi?: typeof ownerApiRequest
+  worker?: boolean
 }) {
+  const trackRequest = async (action: string, invoiceId?: string) => {
+    if (!worker) return
+    await apiRequest("/worker/billing-event", {
+      method: "POST",
+      body: JSON.stringify({ businessId: merchant.id, action, invoiceId }),
+    })
+  }
+  const trackPrint = (action: string, invoiceId?: string) => {
+    void trackRequest(action, invoiceId).catch((error) => setMessage(error.message))
+  }
   const [view, setView] = useState<View>("checkout")
   const [reportView, setReportView] = useState<ReportView>("stock")
   const [settings, setSettings] = useState<BillingSettings | null>(null)
@@ -693,10 +715,37 @@ export default function BillingWorkspace({
   ])
   const [invoices, setInvoices] = useState<BillingInvoiceSummary[]>([])
   const [salesRange, setSalesRange] = useState<SalesRange>("month")
+  const [salesFrom, setSalesFrom] = useState("")
+  const [salesThrough, setSalesThrough] = useState("")
+  const [customWindow, setCustomWindow] = useState<ReturnType<typeof salesDateWindow>>(null)
+  const [dateError, setDateError] = useState("")
+  const [customSales, setCustomSales] = useState<{ invoices: BillingInvoiceSummary[]; error?: string } | null>(null)
+  const [salesRefresh, setSalesRefresh] = useState(0)
   const [selectedSale, setSelectedSale] = useState<any>(null)
   const [editingInvoice, setEditingInvoice] = useState(false)
   const [invoiceEditLines, setInvoiceEditLines] = useState<CartLine[]>([])
   const [invoiceEditDiscount, setInvoiceEditDiscount] = useState("")
+  const [invoiceDiscountMode, setInvoiceDiscountMode] = useState<"amount" | "percent">("amount")
+  const [invoiceCatalogItem, setInvoiceCatalogItem] = useState("")
+  const [invoiceEditError, setInvoiceEditError] = useState("")
+  const [invoiceBarcode, setInvoiceBarcode] = useState("")
+  const [invoiceBarcodeStatus, setInvoiceBarcodeStatus] = useState<{ text: string; error?: boolean } | null>(null)
+  const [invoiceCameraOpen, setInvoiceCameraOpen] = useState(false)
+  const invoiceBarcodeField = useRef<HTMLInputElement>(null)
+  const invoiceCameraVideo = useRef<HTMLVideoElement>(null)
+  const invoiceHeading = useRef<HTMLElement>(null)
+  const invoiceOpener = useRef<HTMLElement | null>(null)
+  const activeInvoiceId = selectedSale?.invoice?.id
+  useEffect(() => {
+    if (activeInvoiceId) {
+      if (editingInvoice) invoiceBarcodeField.current?.focus()
+      else invoiceHeading.current?.focus()
+    }
+    else if (invoiceOpener.current) {
+      invoiceOpener.current.focus()
+      invoiceOpener.current = null
+    }
+  }, [activeInvoiceId, editingInvoice])
   const [lastInvoice, setLastInvoice] = useState<BillingInvoiceSummary | null>(
     null,
   )
@@ -726,16 +775,19 @@ export default function BillingWorkspace({
       ),
     [cart, combinedCartDiscountPaise, settings, placeOfSupply],
   )
+  const editDiscountPaise = invoiceDiscountMode === "percent"
+    ? billingPercentageDiscountPaise(invoiceEditLines, Number(invoiceEditDiscount))
+    : rupeesToPaise(invoiceEditDiscount)
   const invoiceEditTotals = useMemo(() => {
     const invoice = selectedSale?.invoice
     if (!invoice) return calculateBillingTotals([], 0, "", "")
     return calculateBillingTotals(
       invoiceEditLines,
-      rupeesToPaise(invoiceEditDiscount),
+      editDiscountPaise,
       String(invoice.seller_snapshot?.stateCode ?? ""),
       String(invoice.place_of_supply_code ?? ""),
     )
-  }, [invoiceEditDiscount, invoiceEditLines, selectedSale])
+  }, [editDiscountPaise, invoiceEditLines, selectedSale])
   const projectedPoints =
     customer && settings
       ? Math.floor(
@@ -891,24 +943,16 @@ export default function BillingWorkspace({
   )
   const salesReport = useMemo(() => {
     const now = new Date()
-    const start = salesRangeStart(salesRange, now)
-    const rangeInvoices = invoices.filter((invoice) => {
+    const start = salesRange === "custom" ? null : salesRangeStart(salesRange, now)
+    const periodInvoices = !start ? customSales?.invoices ?? [] : invoices.filter((invoice) => {
       const createdAt = new Date(invoice.createdAt)
-      return (
-        invoice.transactionType === "sale" &&
-        createdAt >= start &&
-        createdAt <= now
-      )
+      return createdAt >= start && createdAt <= now
     })
-    const rangeReturns = invoices.filter((invoice) => {
-      const createdAt = new Date(invoice.createdAt)
-      return (
-        invoice.transactionType === "return" &&
-        createdAt >= start &&
-        createdAt <= now
-      )
-    })
-    const buckets = createSalesBuckets(salesRange, now)
+    const rangeInvoices = periodInvoices.filter((invoice) => invoice.transactionType === "sale")
+    const rangeReturns = periodInvoices.filter((invoice) => invoice.transactionType === "return")
+    const buckets = salesRange === "custom"
+      ? customWindow ? createCustomSalesBuckets(customWindow) : []
+      : createSalesBuckets(salesRange, now)
     rangeInvoices.forEach((invoice) => {
       const createdAt = new Date(invoice.createdAt)
       const bucket = buckets.find((item) => item.matches(createdAt))
@@ -932,7 +976,35 @@ export default function BillingWorkspace({
           ? Math.round(totalPaise / rangeInvoices.length)
           : 0,
     }
-  }, [invoices, salesRange])
+  }, [invoices, salesRange, customSales, customWindow])
+
+  useEffect(() => {
+    if (view !== "sales" || salesRange !== "custom" || !customWindow) return
+    const controller = new AbortController()
+    const load = async () => {
+      setCustomSales(null)
+      try {
+        const rows: BillingInvoiceSummary[] = []
+        const params = new URLSearchParams({ businessId: String(merchant.id), from: customWindow.start.toISOString(), to: customWindow.end.toISOString() })
+        let offset: number | null = 0
+        while (offset !== null && !controller.signal.aborted) {
+          params.set("offset", String(offset))
+          const page: { invoices: BillingInvoiceSummary[]; nextOffset?: number | null } = await apiRequest(`/billing/invoices?${params}`, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]),
+          })
+          if (page.nextOffset === undefined)
+            throw new Error("Custom dates require the latest Perklyn server. Redeploy the Supabase Edge Function.")
+          rows.push(...page.invoices)
+          offset = page.nextOffset
+        }
+        if (!controller.signal.aborted) setCustomSales({ invoices: rows })
+      } catch (error) {
+        if (!controller.signal.aborted) setCustomSales({ invoices: [], error: error instanceof Error ? error.message : "Unable to load sales for these dates." })
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [apiRequest, merchant.id, view, salesRange, customWindow, salesRefresh])
 
   const fetchAllCatalogItems = async (signal?: AbortSignal) => {
     const items: CatalogItem[] = []
@@ -952,6 +1024,7 @@ export default function BillingWorkspace({
     setCatalog(items)
   }
   const loadInvoices = async () => {
+    if (salesRange === "custom" && customWindow) setSalesRefresh((value) => value + 1)
     const result = await apiRequest<{ invoices: BillingInvoiceSummary[] }>(
       `/billing/invoices?businessId=${merchant.id}`,
     )
@@ -1053,6 +1126,7 @@ export default function BillingWorkspace({
     try {
       const result = await apiRequest<{ customers: BillingCustomer[] }>(
         `/billing/customers?businessId=${merchant.id}&query=${encodeURIComponent(customerQuery)}`,
+        { headers: { "X-Worker-Activity": "explicit" } },
       )
       setCustomers(result.customers)
       if (result.customers.length === 0)
@@ -1512,9 +1586,7 @@ export default function BillingWorkspace({
   const addByBarcode = (value: string) => {
     const cleaned = value.trim()
     if (!cleaned) return
-    const item = catalog.find(
-      (candidate) => candidate.active && candidate.barcode === cleaned,
-    )
+    const item = findActiveBarcodeItem(catalog, cleaned)
     if (!item) {
       setMessage(`No active catalog item matches barcode ${cleaned}.`)
       return
@@ -1619,6 +1691,7 @@ export default function BillingWorkspace({
     }
     const popup = window.open("", "_blank", "width=520,height=420")
     if (!popup) return
+    trackPrint("catalog.barcode")
     const safeName = (catalogDraft.name || "Catalog item")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
@@ -1786,7 +1859,8 @@ export default function BillingWorkspace({
 
   const finalizeInvoice = async () => {
     if (!settings) {
-      setView("settings")
+      if (worker) setMessage("Ask the business owner to complete billing setup before you create a bill.")
+      else setView("settings")
       return
     }
     setBusy(true)
@@ -1838,18 +1912,25 @@ export default function BillingWorkspace({
     setMessage("")
   }
 
-  const openInvoice = async (id: string, edit = false) => {
+  const openInvoice = async (id: string, edit = false, explicit = true) => {
+    if (!selectedSale && document.activeElement instanceof HTMLElement)
+      invoiceOpener.current = document.activeElement
     setBusy(true)
     try {
       const result = await apiRequest<any>(
         `/billing/invoices/${id}?businessId=${merchant.id}`,
+        explicit ? { headers: { "X-Worker-Activity": "explicit" } } : {},
       )
       setSelectedSale(result)
       setInvoiceEditLines(result.items.map(invoiceItemToCartLine))
       setInvoiceEditDiscount(
         String(Number(result.invoice.cart_discount_paise ?? 0) / 100 || ""),
       )
-      setEditingInvoice(edit)
+      setInvoiceDiscountMode("amount")
+      setInvoiceCatalogItem("")
+      setInvoiceEditError("")
+      resetInvoiceScanner()
+      setEditingInvoice(edit && result.payments.length === 1 && result.creditNotes.length === 0)
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to load invoice.",
@@ -1865,6 +1946,10 @@ export default function BillingWorkspace({
     setInvoiceEditDiscount(
       String(Number(selectedSale.invoice.cart_discount_paise ?? 0) / 100 || ""),
     )
+    setInvoiceDiscountMode("amount")
+    setInvoiceCatalogItem("")
+    setInvoiceEditError("")
+    resetInvoiceScanner()
     setEditingInvoice(true)
   }
 
@@ -1873,42 +1958,118 @@ export default function BillingWorkspace({
       (candidate) => candidate.id === catalogItemId && candidate.active,
     )
     if (!item) return
-    setInvoiceEditLines((lines) => [...lines, toCartLine(item)])
+    setInvoiceEditLines((lines) => lines.length >= 100 ? lines : [...lines, toCartLine(item)])
+    setInvoiceCatalogItem("")
+    setInvoiceEditError("")
   }
 
+  const resetInvoiceScanner = () => {
+    setInvoiceCameraOpen(false)
+    setInvoiceBarcode("")
+    setInvoiceBarcodeStatus(null)
+  }
+
+  const addInvoiceBarcode = (value: string) => {
+    if (!editingInvoice || !activeInvoiceId || busy) return
+    if (invoiceEditLines.length >= 100) {
+      setInvoiceBarcodeStatus({ text: "This bill has reached the 100-item limit.", error: true })
+      return
+    }
+    const item = findActiveBarcodeItem(catalog, value)
+    if (!item) {
+      setInvoiceBarcodeStatus({ text: value.trim() ? `No active catalog item matches ${value.trim()}.` : "Scan or enter a barcode.", error: true })
+      invoiceBarcodeField.current?.select()
+      return
+    }
+    addInvoiceCatalogItem(item.id)
+    setInvoiceBarcode("")
+    setInvoiceBarcodeStatus({ text: `${item.name} added to this bill.` })
+    invoiceBarcodeField.current?.focus()
+  }
+
+  const onInvoiceCameraRead = useEffectEvent((value: string) => {
+    setInvoiceCameraOpen(false)
+    addInvoiceBarcode(value)
+    invoiceBarcodeField.current?.focus()
+  })
+  const onInvoiceCameraError = useEffectEvent(() => {
+    setInvoiceCameraOpen(false)
+    setInvoiceBarcodeStatus({ text: "Couldn’t open the camera. Check camera permissions or enter the barcode instead.", error: true })
+    invoiceBarcodeField.current?.focus()
+  })
+  useEffect(() => {
+    const video = invoiceCameraVideo.current
+    if (!invoiceCameraOpen || !editingInvoice || !activeInvoiceId || !video) return
+    let stopped = false
+    let controls: { stop: () => void } | undefined
+    new BrowserMultiFormatReader().decodeFromVideoDevice(undefined, video, (result, _error, scanner) => {
+      if (stopped) { scanner.stop(); return }
+      controls = scanner
+      if (!result) return
+      stopped = true
+      scanner.stop()
+      onInvoiceCameraRead(result.getText())
+    }).then((scanner) => {
+      if (stopped) scanner.stop()
+      else controls = scanner
+    }).catch(() => {
+      if (!stopped) onInvoiceCameraError()
+    })
+    return () => { stopped = true; controls?.stop() }
+  }, [activeInvoiceId, editingInvoice, invoiceCameraOpen])
+
   const saveInvoiceEdits = async () => {
-    if (!selectedSale?.invoice) return
-    if (invoiceEditLines.length === 0) {
-      setMessage("An invoice must contain at least one item.")
+    if (!selectedSale?.invoice || busy) return
+    if (!invoiceEditLines.length || invoiceEditLines.some((line) => !Number.isFinite(line.quantity) || line.quantity < 0.001)) {
+      setInvoiceEditError("Keep at least one item and enter a quantity of at least 0.001 for every item.")
+      return
+    }
+    if (Number(invoiceEditDiscount) < 0 || (invoiceDiscountMode === "percent" && Number(invoiceEditDiscount) > 100)) {
+      setInvoiceEditError(invoiceDiscountMode === "percent" ? "Enter a discount between 0% and 100%." : "Enter a discount of ₹0 or more.")
+      return
+    }
+    if (invoiceEditTotals.totalPaise <= 0) {
+      setInvoiceEditError("An edited paid bill must still have a total above ₹0. Reduce the discount or add another item.")
       return
     }
     setBusy(true)
+    setInvoiceCameraOpen(false)
     setMessage("")
+    setInvoiceEditError("")
+    const { id, invoice_number: invoiceNumber } = selectedSale.invoice
     try {
-      await apiRequest(`/billing/invoices/${selectedSale.invoice.id}`, {
+      const { invoice } = await apiRequest<{ invoice: BillingInvoiceSummary }>(`/billing/invoices/${id}`, {
         method: "PUT",
         body: JSON.stringify({
           businessId: merchant.id,
           lines: invoiceEditLines,
-          cartDiscountPaise: rupeesToPaise(invoiceEditDiscount),
+          cartDiscountPaise: editDiscountPaise,
         }),
       })
+      setInvoices((rows) => rows.map((row) => row.id === id ? invoice : row))
+      setCustomSales((data) => data && { ...data, invoices: data.invoices.map((row) => row.id === id ? invoice : row) })
       setEditingInvoice(false)
-      await Promise.all([
-        openInvoice(selectedSale.invoice.id),
-        loadInvoices(),
-        loadCatalog(),
-        loadSoldReport().catch(() => undefined),
-        onDataChanged(),
+      setSelectedSale(null)
+      setMessage(`${invoiceNumber} updated and closed.`)
+      const refresh = await Promise.allSettled([
+        loadInvoices(), loadCatalog(), onDataChanged(),
       ])
-      setMessage(`${selectedSale.invoice.invoice_number} updated.`)
+      if (refresh.some((result) => result.status === "rejected"))
+        setMessage(`${invoiceNumber} was saved. Refresh Sales to reload the latest data.`)
     } catch (error) {
-      setMessage(
+      setInvoiceEditError(
         error instanceof Error ? error.message : "Unable to update invoice.",
       )
     } finally {
       setBusy(false)
     }
+  }
+
+  const closeInvoice = () => {
+    if (busy || (editingInvoice && !window.confirm("Close this bill without saving your changes?"))) return
+    setEditingInvoice(false)
+    resetInvoiceScanner()
+    setSelectedSale(null)
   }
 
   const deleteInvoice = async (id: string, invoiceNumber: string) => {
@@ -1973,7 +2134,7 @@ export default function BillingWorkspace({
         },
       )
       await Promise.all([
-        openInvoice(selectedSale.invoice.id),
+        openInvoice(selectedSale.invoice.id, false, false),
         loadInvoices(),
         loadCatalog(),
         onDataChanged(),
@@ -1992,12 +2153,29 @@ export default function BillingWorkspace({
     data: ThermalReceiptData,
     width: ThermalReceiptWidth,
   ) => {
-    if (printThermalReceipt(data, width)) return
+    if (printThermalReceipt(data, width)) return true
     setMessage("Allow popups for this site to print the receipt.")
+    return false
+  }
+
+  const printEstimate = (width: ThermalReceiptWidth) => {
+    if (!settings || !totals.lines.length || busy) return
+    const opened = openThermalReceipt({
+      kind: "estimate",
+      seller: receiptSellerFromSettings(settings),
+      createdAt: new Date().toISOString(),
+      placeOfSupplyCode: placeOfSupply || settings.stateCode,
+      customerName: customer?.name,
+      customerPhone: customer?.phone,
+      totals,
+      footerNote: settings.receiptFooter,
+    }, width)
+    if (opened) trackPrint("estimate.print")
   }
 
   const printReceipt = (width: ThermalReceiptWidth) => {
     if (!lastInvoice || !settings) return
+    trackPrint("invoice.print", lastInvoice.id)
     openThermalReceipt(
       {
         seller: receiptSellerFromSettings(settings),
@@ -2020,6 +2198,7 @@ export default function BillingWorkspace({
   const printHistoricalReceipt = (width: ThermalReceiptWidth) => {
     if (!selectedSale?.invoice || !settings || editingInvoice) return
     const invoice = selectedSale.invoice
+    trackPrint("invoice.print", invoice.id)
     const snapshot =
       invoice.seller_snapshot && typeof invoice.seller_snapshot === "object"
         ? invoice.seller_snapshot
@@ -2074,11 +2253,14 @@ export default function BillingWorkspace({
             "sales",
             "report",
             "settings",
-          ] as View[]).map((item) => (
+          ] as View[]).filter((item) => !worker || (item !== "report" && item !== "settings")).map((item) => (
             <button
               key={item}
               className={view === item ? "active" : ""}
-              onClick={() => setView(item)}
+              onClick={() => {
+                if (view !== item && item === "sales") trackPrint("billing.sales.open")
+                setView(item)
+              }}
             >
               {item}
             </button>
@@ -2101,12 +2283,12 @@ export default function BillingWorkspace({
               <section className="billing-empty">
                 <b>Complete GST billing setup first</b>
                 <span>
-                  Add seller details, GSTIN, state, invoice prefix, and loyalty
-                  earning rate.
+                  {worker ? "Ask the business owner to complete billing setup before you create a bill."
+                    : "Add seller details, GSTIN, state, invoice prefix, and loyalty earning rate."}
                 </span>
-                <WorkspaceButton onClick={() => setView("settings")}>
+                {!worker && <WorkspaceButton onClick={() => setView("settings")}>
                   Open settings
-                </WorkspaceButton>
+                </WorkspaceButton>}
               </section>
             ) : lastInvoice ? (
               <section className="billing-success">
@@ -2125,14 +2307,15 @@ export default function BillingWorkspace({
                   </WorkspaceButton>
                   <WorkspaceButton
                     secondary
-                    onClick={() =>
+                    onClick={() => {
+                      trackPrint("invoice.pdf", lastInvoice.id)
                       downloadInvoicePdf({
                         invoice: lastInvoice,
                         settings,
                         totals,
                         payments,
                       })
-                    }
+                    }}
                   >
                     Download PDF
                   </WorkspaceButton>
@@ -2598,6 +2781,18 @@ export default function BillingWorkspace({
                       Net total <b>{formatInr(totals.totalPaise)}</b>
                     </strong>
                   </div>
+                  <fieldset className="my-3 grid gap-2 rounded-xl border border-current/15 p-3">
+                    <legend className="px-1 text-sm font-semibold">Print estimate</legend>
+                    <p className="text-sm">Show the customer the total before taking payment.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <WorkspaceButton secondary disabled={busy || !totals.lines.length} onClick={() => printEstimate(80)}>
+                        Print estimate · 80 mm
+                      </WorkspaceButton>
+                      <WorkspaceButton secondary disabled={busy || !totals.lines.length} onClick={() => printEstimate(58)}>
+                        Print estimate · 58 mm
+                      </WorkspaceButton>
+                    </div>
+                  </fieldset>
                   {totals.totalPaise !== 0 && (
                     <div className="billing-payments">
                       <div className="billing-section-head">
@@ -2709,6 +2904,7 @@ export default function BillingWorkspace({
                   </b>
                 </div>
                 <div className="billing-catalog-actions">
+                  {!worker && <>
                   <WorkspaceButton
                     secondary
                     onClick={downloadCatalogImportTemplate}
@@ -2750,6 +2946,7 @@ export default function BillingWorkspace({
                       </button>
                     </div>
                   </details>
+                  </>}
                   <button
                     className="billing-delete-catalog-trigger"
                     type="button"
@@ -2761,6 +2958,7 @@ export default function BillingWorkspace({
                   >
                     Delete stock list
                   </button>
+                  {!worker && <>
                   <WorkspaceButton
                     onClick={() => {
                       cancelCatalogImport()
@@ -2788,6 +2986,7 @@ export default function BillingWorkspace({
                       void selectCatalogImportFile(event, "edit")
                     }
                   />
+                  </>}
                 </div>
               </div>
               {showDeleteCatalog && (
@@ -2844,7 +3043,7 @@ export default function BillingWorkspace({
                   </div>
                 </form>
               )}
-              {catalogImportFileName && (
+              {!worker && catalogImportFileName && (
                 <section className="billing-import-preview">
                   <div>
                     <span>
@@ -3104,7 +3303,7 @@ export default function BillingWorkspace({
                     <div>
                       {settingsDraft.catalogOptions[group].length === 0 ? (
                         <small>
-                          Add {label.toLowerCase()} options in Settings.
+                          {worker ? `The owner hasn’t configured ${label.toLowerCase()} options.` : `Add ${label.toLowerCase()} options in Settings.`}
                         </small>
                       ) : (
                         settingsDraft.catalogOptions[group].map((option) => (
@@ -3230,7 +3429,7 @@ export default function BillingWorkspace({
                           {(settingsDraft.catalogCustomOptions[field] ?? [])
                             .length === 0 ? (
                             <small>
-                              Add {field.toLowerCase()} options in Settings.
+                              {worker ? `The owner hasn’t configured ${field.toLowerCase()} options.` : `Add ${field.toLowerCase()} options in Settings.`}
                             </small>
                           ) : (
                             settingsDraft.catalogCustomOptions[field].map(
@@ -3434,14 +3633,19 @@ export default function BillingWorkspace({
                 <div>
                   <span>Sales performance</span>
                   <b>
-                    {
+                    {salesRange === "custom" && customWindow ? customWindow.label :
                       salesRangeOptions.find(
                         (option) => option.value === salesRange,
                       )?.label
                     }
                   </b>
                 </div>
-                <WorkspaceButton secondary onClick={loadInvoices}>
+                <WorkspaceButton secondary disabled={salesRange === "custom" && (!customWindow || !customSales)} onClick={() => {
+                  if (salesRange === "custom") {
+                    setCustomSales(null)
+                    setSalesRefresh((value) => value + 1)
+                  } else void loadInvoices().catch((error) => setMessage(error.message))
+                }}>
                   Refresh
                 </WorkspaceButton>
               </div>
@@ -3457,6 +3661,26 @@ export default function BillingWorkspace({
                   </WorkspaceButton>
                 ))}
               </div>
+              {salesRange === "custom" && <form className="my-4 flex flex-wrap items-end gap-3" onSubmit={(event) => {
+                event.preventDefault()
+                const next = salesDateWindow(salesFrom, salesThrough)
+                if (!next) { setDateError("Enter a valid start and end date in order."); return }
+                setDateError("")
+                setCustomSales(null)
+                setCustomWindow(next)
+              }}>
+                <label className="grid gap-1 text-sm font-semibold">From
+                  <input type="date" className="field min-h-11" required max={salesThrough || undefined} value={salesFrom} onChange={(event) => { setSalesFrom(event.target.value); setDateError("") }} />
+                </label>
+                <label className="grid gap-1 text-sm font-semibold">Through
+                  <input type="date" className="field min-h-11" required min={salesFrom || undefined} value={salesThrough} onChange={(event) => { setSalesThrough(event.target.value); setDateError("") }} />
+                </label>
+                <WorkspaceButton type="submit">Apply dates</WorkspaceButton>
+                {dateError && <p className="w-full text-sm" role="alert">{dateError}</p>}
+              </form>}
+              {salesRange === "custom" && (!customSales || customSales.error) ? (
+                <p className="billing-search-empty" role={customSales?.error ? "alert" : "status"}>{customSales?.error ?? (customWindow ? "Loading sales for these dates…" : "Choose a start and end date, then apply the range.")}</p>
+              ) : <>
               <div className="billing-sales-metrics">
                 <div>
                   <span>Total sales</span>
@@ -3472,7 +3696,9 @@ export default function BillingWorkspace({
                 </div>
               </div>
               <SalesLineChart buckets={salesReport.buckets} />
+              </>}
             </section>
+            {(salesRange !== "custom" || (customSales && !customSales.error)) && <>
             <section className="billing-panel">
               <div className="billing-section-head">
                 <div>
@@ -3558,25 +3784,44 @@ export default function BillingWorkspace({
                 )}
               </div>
             </section>
+            </>}
           </div>
         )}
         {selectedSale && settings && (
           <div
             className="billing-detail-backdrop"
-            onMouseDown={() => setSelectedSale(null)}
+            onMouseDown={closeInvoice}
           >
             <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="billing-invoice-title"
               className={`billing-detail ${
                 editingInvoice ? "billing-detail-editing" : ""
               }`}
               onMouseDown={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") { event.preventDefault(); closeInvoice(); return }
+                if (event.key !== "Tab") return
+                const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]"))
+                  .filter((control) => control.getClientRects().length > 0)
+                const first = controls[0]
+                const last = controls[controls.length - 1]
+                if (event.shiftKey && (document.activeElement === first || document.activeElement === invoiceHeading.current)) {
+                  event.preventDefault()
+                  last?.focus()
+                } else if (!event.shiftKey && document.activeElement === last) {
+                  event.preventDefault()
+                  first?.focus()
+                }
+              }}
             >
               <div className="billing-section-head">
                 <div>
                   <span>Tax invoice</span>
-                  <b>{selectedSale.invoice.invoice_number}</b>
+                  <b ref={invoiceHeading} id="billing-invoice-title" tabIndex={-1}>{selectedSale.invoice.invoice_number}</b>
                 </div>
-                <button onClick={() => setSelectedSale(null)}>Close</button>
+                <button className="min-h-11 focus-visible:outline-2" disabled={busy} onClick={closeInvoice}>Close</button>
               </div>
               <div className="billing-invoice-meta">
                 <span>
@@ -3589,7 +3834,7 @@ export default function BillingWorkspace({
                 </span>
                 <span>
                   Total
-                  <b>{formatInr(selectedSale.invoice.total_paise)}</b>
+                  <b>{formatInr(editingInvoice ? invoiceEditTotals.totalPaise : selectedSale.invoice.total_paise)}</b>
                 </span>
                 <span>
                   Loyalty
@@ -3601,18 +3846,41 @@ export default function BillingWorkspace({
               </div>
               {editingInvoice ? (
                 <>
-                  <div className="billing-invoice-edit-toolbar">
-                    <label>
-                      Add catalog item
+                  <div className="grid gap-4 rounded-xl border border-current/15 p-4">
+                    <form className="grid gap-2" onSubmit={(event) => {
+                      event.preventDefault()
+                      addInvoiceBarcode(invoiceBarcode)
+                    }}>
+                      <label className="grid gap-1 text-sm font-semibold">
+                        Scan barcode
+                        <input ref={invoiceBarcodeField} className="field min-h-11 w-full" value={invoiceBarcode} onChange={(event) => setInvoiceBarcode(event.target.value)}
+                          autoComplete="off" spellCheck={false} aria-describedby="invoice-barcode-help" placeholder="Scan or type a barcode"
+                          disabled={busy || invoiceEditLines.length >= 100} />
+                      </label>
+                      <p id="invoice-barcode-help" className="text-sm">Use a barcode scanner in this field, or type the code and press Enter.</p>
+                      <div className="flex flex-wrap gap-2">
+                        <WorkspaceButton secondary type="submit" disabled={busy || !invoiceBarcode.trim() || invoiceEditLines.length >= 100}>Add by barcode</WorkspaceButton>
+                        <WorkspaceButton secondary active={invoiceCameraOpen} disabled={busy || invoiceEditLines.length >= 100} onClick={() => {
+                          setInvoiceBarcodeStatus(null)
+                          setInvoiceCameraOpen(!invoiceCameraOpen)
+                          if (invoiceCameraOpen) invoiceBarcodeField.current?.focus()
+                        }}>{invoiceCameraOpen ? "Stop camera" : "Scan with camera"}</WorkspaceButton>
+                      </div>
+                      {invoiceCameraOpen && <div className="grid gap-2">
+                        <video ref={invoiceCameraVideo} autoPlay muted playsInline className="aspect-video max-h-64 w-full rounded-xl bg-black object-contain" aria-label="Barcode camera preview" />
+                        <p className="text-sm">Hold the barcode in front of the camera.</p>
+                      </div>}
+                      {invoiceBarcodeStatus && <p className="text-sm font-semibold" role={invoiceBarcodeStatus.error ? "alert" : "status"}>{invoiceBarcodeStatus.text}</p>}
+                    </form>
+                    <div className="flex flex-wrap items-end gap-2">
+                    <label className="grid min-w-0 flex-1 gap-1 text-sm font-semibold">
+                      Add an item to this bill
                       <select
-                        className="field"
-                        defaultValue=""
-                        onChange={(event) => {
-                          addInvoiceCatalogItem(event.target.value)
-                          event.currentTarget.value = ""
-                        }}
+                        className="field min-h-11 w-full"
+                        value={invoiceCatalogItem}
+                        onChange={(event) => setInvoiceCatalogItem(event.target.value)}
                       >
-                        <option value="">Choose an active item</option>
+                        <option value="">Choose an item from the catalog</option>
                         {catalog
                           .filter((item) => item.active)
                           .map((item) => (
@@ -3622,19 +3890,40 @@ export default function BillingWorkspace({
                           ))}
                       </select>
                     </label>
-                    <label>
-                      Bill discount ₹
+                    <WorkspaceButton secondary disabled={!invoiceCatalogItem || busy || invoiceEditLines.length >= 100} onClick={() => addInvoiceCatalogItem(invoiceCatalogItem)}>
+                      Add item
+                    </WorkspaceButton>
+                    {invoiceEditLines.length >= 100 && <p className="w-full text-sm">This bill has reached the 100-item limit.</p>}
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="grid gap-1 text-sm font-semibold">
+                      Discount type
+                      <select className="field min-h-11" value={invoiceDiscountMode} onChange={(event) => {
+                        const mode = event.target.value === "percent" ? "percent" : "amount"
+                        setInvoiceEditDiscount(mode === "percent" ? "" : String(invoiceEditTotals.cartDiscountPaise / 100 || ""))
+                        setInvoiceDiscountMode(mode)
+                        setInvoiceEditError("")
+                      }}>
+                        <option value="amount">Fixed amount (₹)</option>
+                        <option value="percent">Percentage (%)</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-sm font-semibold">
+                      {invoiceDiscountMode === "percent" ? "Bill discount (%)" : "Bill discount (₹)"}
                       <input
-                        className="field"
+                        className="field min-h-11"
                         type="number"
                         min="0"
+                        max={invoiceDiscountMode === "percent" ? 100 : undefined}
                         step="0.01"
                         value={invoiceEditDiscount}
-                        onChange={(event) =>
+                        onChange={(event) => {
                           setInvoiceEditDiscount(event.target.value)
-                        }
+                          setInvoiceEditError("")
+                        }}
                       />
                     </label>
+                    </div>
                   </div>
                   <div className="billing-detail-lines billing-edit-lines">
                     {invoiceEditLines.map((line, index) => (
@@ -3904,17 +4193,21 @@ export default function BillingWorkspace({
                   ))}
                 </div>
               )}
+              {editingInvoice && <p className="my-3 text-sm">Saving updates the original bill and its recorded payment amount. It does not charge or refund the customer.</p>}
+              {invoiceEditError && editingInvoice && <p className="my-2 text-sm font-semibold" role="alert">{invoiceEditError}</p>}
+              {!editingInvoice && selectedSale.payments.length !== 1 && <p className="my-2 text-sm">Only bills with one recorded payment can be edited here.</p>}
               <div className="billing-detail-actions">
                 {editingInvoice ? (
                   <>
                     <WorkspaceButton
                       secondary
-                      onClick={() => setEditingInvoice(false)}
+                      disabled={busy}
+                      onClick={() => { resetInvoiceScanner(); setEditingInvoice(false) }}
                     >
                       Cancel
                     </WorkspaceButton>
                     <WorkspaceButton disabled={busy} onClick={saveInvoiceEdits}>
-                      {busy ? <InlineLoading label="Saving invoice" /> : "Save invoice changes"}
+                      {busy ? <InlineLoading label="Saving bill" /> : "Save and close bill"}
                     </WorkspaceButton>
                   </>
                 ) : (
@@ -3922,7 +4215,9 @@ export default function BillingWorkspace({
                     secondary
                     disabled={
                       selectedSale.invoice.status !== "paid" ||
-                      Number(selectedSale.invoice.return_subtotal_paise) > 0
+                      Number(selectedSale.invoice.return_subtotal_paise) > 0 ||
+                      selectedSale.payments.length !== 1 ||
+                      selectedSale.creditNotes.length > 0
                     }
                     onClick={beginInvoiceEditing}
                   >
@@ -3952,6 +4247,7 @@ export default function BillingWorkspace({
                   disabled={editingInvoice}
                   onClick={() => {
                     const invoice = selectedSale.invoice
+                    trackPrint("invoice.pdf", invoice.id)
                     downloadInvoicePdf({
                       invoice: {
                         id: invoice.id,
@@ -4018,7 +4314,7 @@ export default function BillingWorkspace({
             </section>
           </div>
         )}
-        {view === "report" && (
+        {!worker && view === "report" && (
           <div className="billing-report-workspace">
             <section className="billing-panel billing-report">
               <div className="billing-section-head">
@@ -4390,10 +4686,11 @@ export default function BillingWorkspace({
             )}
           </div>
         )}
-        {view === "settings" && !settingsReady && initialBilling && (
+        {view === "settings" && !worker && <WorkerAccessSettings key={merchant.id} businessId={merchant.id} />}
+        {!worker && view === "settings" && !settingsReady && initialBilling && (
           <div className="billing-message"><InlineLoading label="Loading billing settings" /></div>
         )}
-        {view === "settings" && settingsReady && (
+        {!worker && view === "settings" && settingsReady && (
           <form
             className="billing-panel billing-settings"
             onSubmit={saveSettings}

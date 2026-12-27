@@ -22,8 +22,9 @@ const input = "w-full rounded-xl border border-[#a990bb] bg-white px-3 py-2 text
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
 type DeliveryAction = "refund" | "send"
 
-function DeliveryRequestCard({ businessId, request, onResolved }: {
+function DeliveryRequestCard({ businessId, request, onResolved, requestApi, worker }: {
   businessId: number; request: DeliveryRequest; onResolved: (outcome: DeliveryOutcome) => void
+  requestApi: typeof apiRequest; worker: boolean
 }) {
   const [action, setAction] = useState<DeliveryAction | null>(null)
   const [busy, setBusy] = useState(false)
@@ -44,7 +45,7 @@ function DeliveryRequestCard({ businessId, request, onResolved }: {
     setBusy(true)
     setError("")
     try {
-      const result = await apiRequest<{ request: DeliveryOutcome }>(`/business/${businessId}/reward-deliveries/${request.id}/resolve`, {
+      const result = await requestApi<{ request: DeliveryOutcome }>(`/business/${businessId}/reward-deliveries/${request.id}/resolve`, {
         method: "POST", body: JSON.stringify({ action }), signal: AbortSignal.timeout(20_000),
       })
       onResolved(result.request)
@@ -98,7 +99,7 @@ function DeliveryRequestCard({ businessId, request, onResolved }: {
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" className={secondary} onClick={() => { setError(""); setAction("refund") }}>Add points back to customer</button>
+          {!worker && <button type="button" className={secondary} onClick={() => { setError(""); setAction("refund") }}>Add points back to customer</button>}
           <button type="button" className={primary} onClick={() => { setError(""); setAction("send") }}>Order is sent</button>
         </div>
       ))}
@@ -188,8 +189,9 @@ export function RewardDeliveryForm({ businessId, reward, name, phone, onClose, o
   )
 }
 
-export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
+export function RewardDeliveryInbox({ businessId, onClose, onViewed, requestApi = apiRequest, worker = false }: {
   businessId: number; onClose: () => void; onViewed: () => void
+  requestApi?: typeof apiRequest; worker?: boolean
 }) {
   const [requests, setRequests] = useState<DeliveryRequest[]>([])
   const [loading, setLoading] = useState(true)
@@ -204,7 +206,7 @@ export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
     const path = `/business/${businessId}/reward-deliveries`
     const load = async () => {
       try {
-        const { requests: next } = await apiRequest<{ requests: DeliveryRequest[] }>(`${path}?offset=${page.offset}`, { signal })
+        const { requests: next } = await requestApi<{ requests: DeliveryRequest[] }>(`${path}?offset=${page.offset}`, { signal })
         if (signal.aborted) return
         setRequests((prev) => {
           const updated = next.map((item) => prev.find((old) => old.id === item.id && old.resolved_at && !item.resolved_at) ?? item)
@@ -216,7 +218,7 @@ export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
         setHasMore(next.length === 25)
         const ids = next.filter((item) => !item.viewed_at).map((item) => item.id)
         if (ids.length) {
-          await apiRequest(`${path}/viewed`, { method: "POST", body: JSON.stringify({ ids }), signal })
+          await requestApi(`${path}/viewed`, { method: "POST", body: JSON.stringify({ ids }), signal })
           if (!signal.aborted) onViewed()
         }
       } catch (err) {
@@ -227,7 +229,7 @@ export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
     }
     void load()
     return () => controller.abort()
-  }, [businessId, page, onViewed])
+  }, [businessId, page, onViewed, requestApi])
   const go = (offset: number) => {
     setLoading(true)
     setError("")
@@ -237,7 +239,7 @@ export function RewardDeliveryInbox({ businessId, onClose, onViewed }: {
     <DeliveryIsland title="Time to Delivery" intro="Reward delivery requests for this business." onClose={onClose}>
       <div className="mt-5 space-y-3">
         {requests.map((request) => (
-          <DeliveryRequestCard key={request.id} request={request} businessId={businessId} onResolved={onResolved} />
+          <DeliveryRequestCard key={request.id} request={request} businessId={businessId} onResolved={onResolved} requestApi={requestApi} worker={worker} />
         ))}
         {loading && <p className="text-sm text-[#594369]"><InlineLoading label="Loading delivery requests" /></p>}
         {error && <div className="space-y-2"><p role="alert" className="text-sm text-[#81203c]">{error}</p><button type="button" className={secondary} onClick={() => go(page.offset)}>Retry</button></div>}

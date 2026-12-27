@@ -7,6 +7,14 @@ import type {
 const clampMoney = (value: number) =>
   Math.max(0, Math.round(Number.isFinite(value) ? value : 0))
 
+export function billingPercentageDiscountPaise(lines: CartLine[], percentage: number) {
+  const net = lines.reduce((sum, line) => {
+    if (line.lineType === "return" || !line.name.trim() || line.quantity <= 0 || line.unitPricePaise < 0) return sum
+    return sum + Math.max(0, clampMoney(line.unitPricePaise * line.quantity) - clampMoney(line.lineDiscountPaise))
+  }, 0)
+  return clampMoney(net * Math.min(100, Math.max(0, percentage)) / 100)
+}
+
 const splitTax = (taxPaise: number, interstate: boolean) =>
   interstate
     ? { cgstPaise: 0, sgstPaise: 0, igstPaise: taxPaise }

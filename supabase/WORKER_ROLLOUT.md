@@ -1,0 +1,14 @@
+# Worker access rollout
+
+Worker access starts disabled for every business. Owners enable it under **Billing / POS → Settings → Worker access**. Businesses without POS access can reach the same settings under **Features → Billing / POS · Worker access**. Do not share an owner's credentials or configure a common password across businesses.
+
+In Business sign-in, users must submit the Business ID by pressing **Continue** before the role chooser appears. The Worker option only appears when that business has enabled worker access. A copied sign-in link prefills the ID but does not submit it or authenticate anyone.
+
+1. In staging, apply `20260405000000_business_worker_access.sql` after the existing migrations. Deploy `make-server-3a123995` from `supabase/functions/server` with gateway JWT verification disabled for this function, as required by the existing Dodo webhook. If the gateway rejects `Authorization: Worker <token>`, the frontend retries with the public anon credential for gateway transport and sends the same worker token in `X-Worker-Session`. The function validates the opaque worker token and applies the same restricted routes under either transport.
+2. Deploy the frontend after the migration and Edge Function. Verify two business IDs with the same worker username and different passwords. Confirm a mismatched business ID fails, and rotation, disable, logout, and expiration reject an existing token. Confirm the owner and customer sign-in flows still work.
+3. With staging data, run a sale, edit, deletion, and separate credit note. Check stock, payment totals, and Worker History, including the deleted invoice snapshot and print/export requests. Test positive point issue, an existing RFID card, an NFC issue from two different sessions, and dispatching a delivery. Confirm that worker card administration, delivery refunds, account state, settings outside POS, and Worker History return an error even when called directly.
+4. Before enabling any live businesses, confirm that Worker's History contains the required action and safe references, not customer contact details, delivery addresses, card credentials, or passwords. Then enable one owner-approved business and monitor its first shifts.
+
+If worker access needs to be rolled back, disable affected businesses’ worker access before reverting the frontend or Edge Function. Keep the additive database migration and history; do not drop the audit tables as part of an application rollback.
+
+Local checks: `pnpm exec tsc --noEmit && pnpm test && pnpm build`, `deno check --config supabase/functions/server/deno.json supabase/functions/server/index.tsx`, and `deno test --config supabase/functions/server/deno.json supabase/functions/server/dodo_test.ts supabase/functions/server/worker_routes_test.ts`. Run `supabase/tests/worker_access.sql` on a local database with the migrations applied; the fixture rows are rolled back.

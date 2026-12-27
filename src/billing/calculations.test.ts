@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { calculateBillingTotals } from "./calculations"
+import { billingPercentageDiscountPaise, calculateBillingTotals } from "./calculations"
 import type { CartLine } from "./types"
 
 const line = (patch: Partial<CartLine> = {}): CartLine => ({
@@ -17,6 +17,14 @@ const line = (patch: Partial<CartLine> = {}): CartLine => ({
 })
 
 describe("billing calculations", () => {
+  it("recalculates the bill discount after an added item and item-level discounts", () => {
+    const lines = [line({ unitPricePaise: 10000, gstRateBps: 0, lineDiscountPaise: 1000 }),
+      line({ id: "added-item", unitPricePaise: 5000, gstRateBps: 0 })]
+    const discount = billingPercentageDiscountPaise(lines, 10)
+    expect(discount).toBe(1400)
+    expect(calculateBillingTotals(lines, discount, "33", "33").totalPaise).toBe(12600)
+  })
+
   it("extracts inclusive GST and splits intrastate tax", () => {
     const totals = calculateBillingTotals([line()], 0, "33", "33")
     expect(totals.taxablePaise).toBe(10000)

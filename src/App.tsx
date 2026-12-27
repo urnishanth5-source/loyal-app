@@ -9,7 +9,8 @@ import {
 } from "react"
 import QRCode from "qrcode"
 import { useAppTheme } from "./AppChrome"
-import { apiRequest, supabase } from "./supabase"
+import { apiRequest, checkWorkerAvailability, createWorkerRequest, readBusinessSignInHint, readWorkerToken, rememberBusinessSignIn, setWorkerToken, supabase, workerLogin } from "./supabase"
+import { WorkerAccessSettings, WorkerHistory, WorkerLoginForm, WorkerPoints, staffButton, staffInput, staffLabel, staffPrimary, type WorkerLoginDetails, type WorkerSession } from "./WorkerAccess"
 import BillingWorkspace from "./BillingWorkspace"
 import ConnectPlus from "./ConnectPlus"
 import CustomerInsights from "./CustomerInsights"
@@ -41,6 +42,7 @@ import {
 } from "./nfc"
 
 type Portal = "signin" | "business" | "customer"
+const ownerApiRequest = apiRequest
 type Role = "customer" | "business"
 type SubscriptionTier = {
   id: string
@@ -1284,7 +1286,9 @@ function PhoneField({
 
 function SignIn({
   onEnter,
+  onWorker,
 }: {
+  onWorker: (details: WorkerLoginDetails) => Promise<void>
   onEnter: (
     role: Role,
     isNew: boolean,
@@ -1299,7 +1303,36 @@ function SignIn({
     afterSignup?: boolean,
   ) => Promise<{ ok: boolean; message?: string }>
 }) {
-  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" || requestedPlan() ? "business" : null)
+  const [workerBusinessId, setWorkerBusinessId] = useState(() => (new URLSearchParams(location.search).get("businessId") ?? readBusinessSignInHint()).replace(/\D/g, "").slice(0, 16))
+  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" || requestedPlan() || workerBusinessId ? "business" : null)
+  const [businessRole, setBusinessRole] = useState<"owner" | "worker" | null>(() => dodoReturnFlow() === "signup" || requestedPlan() ? "owner" : null)
+  const [workerAvailability, setWorkerAvailability] = useState<{ id: string; status: "enabled" | "disabled" | "error" } | null>(null)
+  const [submittedBusiness, setSubmittedBusiness] = useState<{ id: string } | null>(null)
+  const workerStatus = submittedBusiness && workerAvailability?.id === submittedBusiness.id ? workerAvailability.status : null
+  const choosingBusinessRole = workerStatus === "enabled" || workerStatus === "disabled"
+  const checkingBusinessId = submittedBusiness !== null && !workerStatus
+  const businessRoleHeading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (role === "business" && businessRole === null && choosingBusinessRole) businessRoleHeading.current?.focus()
+  }, [role, businessRole, choosingBusinessRole])
+  useEffect(() => {
+    if (role !== "business" || businessRole === "owner" || !submittedBusiness) return
+    const { id } = submittedBusiness
+    const controller = new AbortController()
+    const check = async () => {
+      try {
+        const { enabled } = await checkWorkerAvailability(id, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
+        if (!controller.signal.aborted) {
+          setWorkerAvailability({ id, status: enabled ? "enabled" : "disabled" })
+          if (!enabled) setBusinessRole((current) => current === "worker" ? null : current)
+        }
+      } catch {
+        if (!controller.signal.aborted) setWorkerAvailability({ id, status: "error" })
+      }
+    }
+    void check()
+    return () => controller.abort()
+  }, [role, businessRole, submittedBusiness])
   const [showSignup, setShowSignup] = useState(() => dodoReturnFlow() === "signup" || Boolean(requestedPlan()))
   const [showRecovery, setShowRecovery] = useState(false)
   const [authorizationCode, setAuthorizationCode] = useState("")
@@ -1498,6 +1531,8 @@ function SignIn({
 
   const chooseRole = (nextRole: Role) => {
     setRole(nextRole)
+    setBusinessRole(null)
+    setPassword("")
     setPhone("+91")
     setShowSignup(false)
     setShowRecovery(false)
@@ -1608,6 +1643,51 @@ function SignIn({
     )
   }
 
+  if (role === "business" && businessRole !== "owner") return (
+    <main className="grid min-h-dvh place-items-center bg-[#f3ebf8] p-4 text-[#261934]">
+      <section className="w-full max-w-lg rounded-3xl border border-[#dfcee9] bg-white p-6 shadow-lg sm:p-9">
+        <Brand />
+        <div className="mt-6">
+          {businessRole === "worker" && submittedBusiness && workerStatus === "enabled" ? <WorkerLoginForm businessId={submittedBusiness.id} onBack={() => setBusinessRole(null)} onSubmit={onWorker} />
+            : <div className="grid gap-4">
+                <button type="button" className={`${staffButton} w-fit`} onClick={() => {
+                  setSubmittedBusiness(null)
+                  setWorkerAvailability(null)
+                  setBusinessRole(null)
+                  if (!choosingBusinessRole) setRole(null)
+                }}>{choosingBusinessRole ? "Change Business ID" : "Back to Perklyn"}</button>
+                <h1 ref={businessRoleHeading} tabIndex={-1} className="text-3xl font-extrabold tracking-tight">Business sign-in</h1>
+                {choosingBusinessRole ? <>
+                  <p className="text-sm font-semibold">Business ID: {submittedBusiness?.id}</p>
+                  <p className="text-sm">{workerStatus === "enabled" ? "Are you signing in as the owner or a worker?" : "Worker sign-in isn’t available for this Business ID."}</p>
+                  <div className={`grid gap-2 ${workerStatus === "enabled" ? "sm:grid-cols-2" : ""}`}>
+                    <button type="button" className={staffPrimary} onClick={() => setBusinessRole("owner")}>Owner</button>
+                    {workerStatus === "enabled" && <button type="button" className={staffButton} onClick={() => setBusinessRole("worker")}>Worker</button>}
+                  </div>
+                </> : <form aria-busy={checkingBusinessId} className="grid gap-3" onSubmit={(event) => {
+                  event.preventDefault()
+                  if (checkingBusinessId) return
+                  setWorkerAvailability(null)
+                  setSubmittedBusiness({ id: workerBusinessId })
+                }}>
+                  <p className="text-sm">Enter your Business ID to see the sign-in options for your business.</p>
+                  <label className={staffLabel}>Business ID <input className={staffInput} inputMode="numeric" required pattern="[0-9]+" maxLength={16} value={workerBusinessId} onChange={(event) => {
+                    setSubmittedBusiness(null)
+                    setWorkerAvailability(null)
+                    setBusinessRole(null)
+                    setWorkerBusinessId(event.target.value.replace(/\D/g, ""))
+                  }} /></label>
+                  {checkingBusinessId && <p role="status" className="text-sm">Checking Business ID…</p>}
+                  {workerStatus === "error" && <p role="alert" className="text-sm">Couldn’t check this Business ID. Try again.</p>}
+                  <button className={staffPrimary} disabled={checkingBusinessId}>{workerStatus === "error" ? "Try again" : "Continue"}</button>
+                  <button type="button" className={staffButton} onClick={() => setBusinessRole("owner")}>Sign in with phone number instead</button>
+                </form>}
+              </div>}
+        </div>
+      </section>
+    </main>
+  )
+
   return (
     <main
       className={`signin-shell perklyn-auth-shell ${
@@ -1713,7 +1793,8 @@ function SignIn({
             type="button"
             className="auth-change-role"
             onClick={() => {
-              setRole(null)
+              if (role === "business" && !showSignup && !showRecovery) setBusinessRole(null)
+              else setRole(null)
               setShowSignup(false)
               setShowRecovery(false)
               setPassword("")
@@ -3251,6 +3332,7 @@ type NfcIssue = {
   claimedAt?: string
   claimedCustomerName?: string
   claimedCustomerPhone?: string
+  cancellable?: boolean
 }
 
 function countdownLabel(expiresAt?: string, serverNow?: string) {
@@ -3268,10 +3350,14 @@ function NfcManager({
   businessId,
   onClose,
   onClaimed,
+  requestApi: apiRequest = ownerApiRequest,
+  worker = false,
 }: {
   businessId: number
   onClose: () => void
   onClaimed: () => void
+  requestApi?: typeof ownerApiRequest
+  worker?: boolean
 }) {
   const [card, setCard] = useState<{
     id: string
@@ -3496,9 +3582,9 @@ function NfcManager({
                 stay safely on the server.
               </p>
             </div>
-            <Button disabled={busy} onClick={() => provisionCard(false)}>
+            {!worker && <Button disabled={busy} onClick={() => provisionCard(false)}>
               Set up NFC card
-            </Button>
+            </Button>}
           </div>
         )}
         {provision && (
@@ -3572,7 +3658,7 @@ function NfcManager({
                 <b>NFC card connected</b>
                 <span>Ready for reusable, one-time point issues</span>
               </div>
-              <button onClick={() => provisionCard(true)}>Replace card</button>
+              {!worker && <button onClick={() => provisionCard(true)}>Replace card</button>}
             </div>
             {!issue && (
               <form onSubmit={createIssue} className="nfc-issue-form">
@@ -3619,13 +3705,13 @@ function NfcManager({
                 </div>
                 {issue.reason && <p>{issue.reason}</p>}
                 <small>Waiting for one customer to tap and confirm.</small>
-                <Button
+                {(!worker || issue.cancellable) && <Button
                   disabled={busy}
                   variant="secondary"
                   onClick={cancelIssue}
                 >
                   Cancel issue
-                </Button>
+                </Button>}
               </div>
             )}
             {issue?.status === "claimed" && (
@@ -3857,10 +3943,14 @@ function RfidWorkspace({
   business,
   onClose,
   onDataChanged,
+  requestApi: apiRequest = ownerApiRequest,
+  worker = false,
 }: {
-  business: Business
+  business: Pick<Business, "id" | "name">
   onClose: () => void
   onDataChanged: () => void
+  requestApi?: typeof ownerApiRequest
+  worker?: boolean
 }) {
   type View = "home" | "activate" | "scan" | "add" | "rewards" | "redeem" | "success"
   const [view, setView] = useState<View>("home")
@@ -3899,12 +3989,14 @@ function RfidWorkspace({
   const operationId = useRef(crypto.randomUUID())
 
   const loadCards = async () => {
+    if (worker) return
     const result = await apiRequest<{ cards: RfidCard[] }>(
       `/rfid/cards?businessId=${business.id}`,
     )
     setCards(result.cards)
   }
   useEffect(() => {
+    if (worker) return
     loadCards().catch((error) =>
       setMessage(
         error instanceof Error ? error.message : "Unable to load RFID cards.",
@@ -3912,6 +4004,7 @@ function RfidWorkspace({
     )
   }, [business.id])
   useEffect(() => {
+    if (worker) return
     const refreshCards = () => loadCards().catch(() => undefined)
     const timer = window.setInterval(refreshCards, 2500)
     window.addEventListener("focus", refreshCards)
@@ -4302,13 +4395,13 @@ function RfidWorkspace({
                 <div className="page-kicker">Physical loyalty cards</div>
                 <div className="page-title">RFID Cards</div>
                 <p>
-                  Activate, scan, and manage TK4100-compatible loyalty cards for{" "}
+                  {worker ? "Scan existing loyalty cards for " : "Activate, scan, and manage TK4100-compatible loyalty cards for "}
                   {business.name}.
                 </p>
               </div>
             </div>
             <div className="rfid-action-grid">
-              <button onClick={openActivate}>
+              {!worker && <button onClick={openActivate}>
                 <i>
                   <Icon name="plus" size={25} />
                 </i>
@@ -4319,7 +4412,7 @@ function RfidWorkspace({
                   </small>
                 </span>
                 <Icon name="arrow" />
-              </button>
+              </button>}
               <button onClick={openScan}>
                 <i>
                   <Icon name="nfc" size={25} />
@@ -4331,7 +4424,7 @@ function RfidWorkspace({
                 <Icon name="arrow" />
               </button>
             </div>
-            <section className="rfid-management">
+            {!worker && <section className="rfid-management">
               <div className="rfid-management-toolbar">
                 <div>
                   <b>Card management</b>
@@ -4422,7 +4515,7 @@ function RfidWorkspace({
                   </div>
                 ))
               )}
-            </section>
+            </section>}
           </>
         )}
         {view === "activate" && (
@@ -4910,6 +5003,8 @@ function BusinessDashboard({
     "billing" | "accounts" | null
   >(null)
   const [showFeatures, setShowFeatures] = useState(false)
+  const [showWorkerHistory, setShowWorkerHistory] = useState(false)
+  const [showWorkerSetup, setShowWorkerSetup] = useState(false)
   const [showDeliveries, setShowDeliveries] = useState(false)
   const [deliveryBadge, setDeliveryBadge] = useState({ businessId: 0, count: 0 })
   const deliveryBadgeRequest = useRef(0)
@@ -5605,6 +5700,14 @@ function BusinessDashboard({
                   <small>Choose what you want to manage</small>
                 </div>
                 <div className="business-features-grid">
+                  {(!canUseSubscriptionFeature("billing") || merchant.billingEnabled === false) && <button type="button" role="menuitem" onClick={() => {
+                    setShowFeatures(false)
+                    setShowWorkerSetup(true)
+                  }}><Icon name="card" size={18} />Billing / POS · Worker access</button>}
+                  <button type="button" role="menuitem" onClick={() => {
+                    setShowFeatures(false)
+                    setShowWorkerHistory(true)
+                  }}><Icon name="grid" size={18} />Worker History</button>
                   <button type="button" role="menuitem" onClick={() => openSubscribedFeature("loyalty", () => {
                     featureIsland.current?.querySelector<HTMLButtonElement>(".features-trigger")?.focus()
                     setShowDeliveries(true)
@@ -6691,6 +6794,16 @@ function BusinessDashboard({
           onDataChanged={syncNfcReporting}
         />
       )}
+      {showWorkerHistory && <WorkerHistory business={merchant} onClose={() => {
+        setShowWorkerHistory(false)
+        featureIsland.current?.querySelector<HTMLButtonElement>(".features-trigger")?.focus()
+      }} />}
+      {showWorkerSetup && <div className="billing-workspace">
+        <header className="billing-workspace-header"><button className="billing-back" onClick={() => setShowWorkerSetup(false)}>← Back to business</button>
+          <div><strong>Billing & POS Settings</strong><span>{merchant.name}</span></div>
+        </header>
+        <main className="billing-workspace-main"><WorkerAccessSettings key={merchant.id} businessId={merchant.id} /></main>
+      </div>}
       {showAccounts && (
         <div className="billing-workspace accounts-portal">
           <header className="billing-workspace-header">
@@ -7741,7 +7854,7 @@ function PasswordReset({ onComplete }: { onComplete: () => void }) {
   )
 }
 
-function PerklynApp() {
+function PerklynApp({ onWorkerSession }: { onWorkerSession: (token: string) => void }) {
   const [showNfcClaim, setShowNfcClaim] = useState(() =>
     Boolean(captureNfcToken()),
   )
@@ -8304,6 +8417,8 @@ function PerklynApp() {
   }
 
   const logout = async () => {
+    if (activeRole === "business" && businessList[0] && !businessList.some((business) => String(business.id) === readBusinessSignInHint()))
+      rememberBusinessSignIn(businessList[0].id)
     await supabase.auth.signOut()
     setBackendReady(false)
     setSaveSyncError(false)
@@ -8388,7 +8503,18 @@ function PerklynApp() {
         notificationBusinessId={notificationBusinessId}
       />
     ) : (
-      <SignIn onEnter={enterAccount} />
+      <SignIn onEnter={enterAccount} onWorker={async (details) => {
+        await foreground.run("Starting your shift", SIGN_IN_MINIMUM_MS, async (signal) => {
+          const result = await workerLogin(details, AbortSignal.any([signal, AbortSignal.timeout(25_000)]))
+          const { error } = await supabase.auth.signOut({ scope: "local" })
+          if (error) throw new Error("Unable to clear the existing account session. Sign out and try again.")
+          signal.throwIfAborted()
+          return result
+        }, ({ token }) => {
+          rememberBusinessSignIn(details.businessId)
+          onWorkerSession(token)
+        })
+      }} />
     )
   return (
     <>
@@ -8442,6 +8568,106 @@ function PerklynApp() {
   )
 }
 
+const staffFeatures = [
+  { id: "billing", capability: "billing", title: "Billing & POS", description: "Checkout, invoices, returns, catalog and stock.", icon: "card" },
+  { id: "points", capability: "loyalty", title: "Add points", description: "Find or add a customer and issue loyalty points.", icon: "spark" },
+  { id: "delivery", capability: "loyalty", title: "Time to Delivery", description: "Review reward deliveries and mark orders sent.", icon: "gift" },
+  { id: "rfid", capability: "rfid", title: "Scan RFID card", description: "Use existing cards to add points or redeem rewards.", icon: "nfc" },
+  { id: "nfc", capability: "nfc", title: "Issue points by NFC", description: "Start a one-time issue on the connected NFC card.", icon: "nfc" },
+] as const
+const noWorkerSync = () => {}
+
+function WorkerDashboard({ token, onEnd }: { token: string; onEnd: () => void }) {
+  const [session, setSession] = useState<WorkerSession | null>(null)
+  const [view, setView] = useState<(typeof staffFeatures)[number]["id"] | null>(null)
+  const [error, setError] = useState("")
+  const [ending, setEnding] = useState(false)
+  const [sessionEnded, setSessionEnded] = useState("")
+  const ended = useRef(false)
+  const markSessionEnded = useCallback((message: string) => {
+    ended.current = true
+    setWorkerToken("")
+    setView(null)
+    setSession(null)
+    setSessionEnded(message)
+  }, [])
+  const request = useMemo(() => createWorkerRequest(token, markSessionEnded), [token, markSessionEnded])
+  const refresh = useCallback(async () => {
+    if (ended.current) return
+    try {
+      const next = await request<WorkerSession>("/worker/session")
+      if (ended.current) return
+      setSession(next); setError("")
+      setView((current) => {
+        const feature = staffFeatures.find((item) => item.id === current)
+        return feature && !next.capabilities.includes(feature.capability) ? null : current
+      })
+    } catch (error) {
+      if (!ended.current) setError(error instanceof Error ? error.message : "Unable to load your shift.")
+    }
+  }, [request])
+  useEffect(() => {
+    void refresh()
+    const timer = window.setInterval(refresh, 30_000)
+    window.addEventListener("focus", refresh)
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh) }
+  }, [refresh])
+  useEffect(() => {
+    if (!session) return
+    const timer = window.setTimeout(() => markSessionEnded("Your shift session expired. Sign in again to continue."), Math.max(0, Date.parse(session.expiresAt) - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [session?.expiresAt, markSessionEnded])
+  const close = () => setView(null)
+  const business = session?.business
+  const endShift = async () => {
+    setEnding(true)
+    try { await request("/worker/session", { method: "DELETE" }); onEnd() }
+    catch (error) { setError(error instanceof Error ? error.message : "Unable to end your shift."); setEnding(false) }
+  }
+  if (business && view === "billing") return <BillingWorkspace merchant={business} worker requestApi={request} onClose={close} onDataChanged={noWorkerSync} />
+  if (business && view === "points") return <WorkerPoints businessId={business.id} request={request} onClose={close} />
+  if (business && view === "rfid") return <RfidWorkspace business={business} worker requestApi={request} onClose={close} onDataChanged={noWorkerSync} />
+  return <main className="min-h-dvh bg-[#f4edf8] px-4 pb-12 pt-5 text-[#261934] sm:px-8">
+    <div className="mx-auto max-w-5xl">
+      <header className="flex flex-wrap items-center justify-between gap-3"><Brand />{!sessionEnded && <button className={staffButton} disabled={ending} onClick={() => void endShift()}>{ending ? "Ending shift…" : "End shift"}</button>}</header>
+      {sessionEnded ? <div className="mt-4 grid justify-items-start gap-3 rounded-xl bg-white p-4">
+        <p role="alert" className="text-sm font-semibold">{sessionEnded}</p>
+        <button className={staffPrimary} onClick={onEnd}>Back to sign-in</button>
+      </div> : error && <div className="mt-4 grid justify-items-start gap-3 rounded-xl bg-white p-4">
+        <p role="alert" className="text-sm font-semibold text-[#86203b]">{error}</p>
+        <div className="flex flex-wrap gap-2"><button className={staffPrimary} onClick={() => void refresh()}>Retry dashboard</button>
+          {!session && <button className={staffButton} onClick={onEnd}>Back to sign-in</button>}
+        </div>
+      </div>}
+      {session ? <>
+        <section className="my-6 rounded-3xl bg-[#352048] p-6 text-white sm:p-9">
+          <p className="text-sm font-semibold text-[#eedaff]">WORKER DASHBOARD · BUSINESS {session.business.id}</p>
+          <h1 className="my-2 break-words text-3xl font-extrabold tracking-tight sm:text-5xl">{session.business.name}</h1>
+          <p className="break-words text-sm text-[#f1e4fa]">Shift: {session.displayName} · @{session.username}</p>
+        </section>
+        <h2 className="mb-3 text-xl font-extrabold">Shift tools</h2>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {staffFeatures.filter((item) => session.capabilities.includes(item.capability)).map((item) =>
+            <button className="flex min-h-28 items-start gap-4 rounded-2xl border border-[#decce9] bg-white p-5 text-left hover:border-[#512779] focus-visible:outline-2 focus-visible:outline-offset-2" key={item.id} onClick={() => setView(item.id)}>
+              <span className="rounded-xl bg-[#f3e6fa] p-2 text-[#512779]"><Icon name={item.icon} size={22} /></span>
+              <span><strong className="block">{item.title}{item.id === "delivery" && session.unreadDeliveries > 0 ? ` (${session.unreadDeliveries} unread)` : ""}</strong><span className="mt-1 block text-sm text-[#584467]">{item.description}</span></span>
+            </button>)}
+        </div>
+        {!session.capabilities.length && <p className="rounded-xl bg-white p-4 text-sm">No worker tools are available for this business right now.</p>}
+      </> : !error && !sessionEnded && <p className="mt-6 text-sm" role="status">Checking your worker session…</p>}
+      {business && view === "delivery" && <RewardDeliveryInbox businessId={business.id} worker requestApi={request} onClose={close} onViewed={refresh} />}
+      {business && view === "nfc" && <NfcManager businessId={business.id} worker requestApi={request} onClose={close} onClaimed={noWorkerSync} />}
+    </div>
+  </main>
+}
+
+function AccountRoot() {
+  const [token, setToken] = useState(readWorkerToken)
+  const setSession = useCallback((value: string) => { setWorkerToken(value); setToken(value) }, [])
+  const end = useCallback(() => setSession(""), [setSession])
+  return token ? <WorkerDashboard token={token} onEnd={end} /> : <PerklynApp onWorkerSession={setSession} />
+}
+
 export default function App() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/"
   if (path === "/pricing") return <PricingPage />
@@ -8449,5 +8675,5 @@ export default function App() {
   if (path === "/organization") return <OrganizationPage />
   if (path === "/delete-account-request")
     return <DeleteAccountRequestPage />
-  return <PerklynApp />
+  return <AccountRoot />
 }

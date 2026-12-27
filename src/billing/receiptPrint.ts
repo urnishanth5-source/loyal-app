@@ -13,22 +13,28 @@ export type ThermalReceiptSeller = {
   postalCode: string
 }
 
-export type ThermalReceiptData = {
+type ThermalReceiptBase = {
   seller: ThermalReceiptSeller
-  invoiceNumber: string
   createdAt: string
-  status: "paid" | "partially_refunded" | "refunded"
   placeOfSupplyCode?: string
   customerName?: string
   customerPhone?: string
   totals: BillingTotals
+  footerNote?: string
+}
+
+export type ThermalInvoiceReceiptData = ThermalReceiptBase & {
+  kind?: "invoice"
+  invoiceNumber: string
+  status: "paid" | "partially_refunded" | "refunded"
   payments: BillingPayment[]
   pointsAwarded: number
   pointsReversed: number
-  footerNote?: string
   refundedPaise?: number
   creditNoteNumbers?: string[]
 }
+
+export type ThermalReceiptData = ThermalInvoiceReceiptData | (ThermalReceiptBase & { kind: "estimate" })
 
 const escapeHtml = (value: unknown) =>
   String(value ?? "")
@@ -61,6 +67,7 @@ export function buildThermalReceiptHtml(
   width: ThermalReceiptWidth,
 ) {
   const isNarrow = width === 58
+  const isEstimate = data.kind === "estimate"
   const margin = isNarrow ? 2.5 : 3
   const address = [
     data.seller.addressLine1,
@@ -77,7 +84,9 @@ export function buildThermalReceiptHtml(
         timeStyle: "short",
       })
   const status =
-    data.status === "paid"
+    isEstimate
+      ? '<div class="status">UNPAID · NOT A TAX INVOICE</div>'
+      : data.status === "paid"
       ? ""
       : `<div class="status">${escapeHtml(data.status.replace("_", " ").toUpperCase())}</div>`
   const customer = data.customerName || "Walk-in"
@@ -109,9 +118,9 @@ export function buildThermalReceiptHtml(
     data.totals.cgstPaise ? moneyRow("CGST", data.totals.cgstPaise) : "",
     data.totals.sgstPaise ? moneyRow("SGST", data.totals.sgstPaise) : "",
     data.totals.igstPaise ? moneyRow("IGST", data.totals.igstPaise) : "",
-    moneyRow("Net total", data.totals.totalPaise, "grand-total"),
+    moneyRow(isEstimate ? "Estimated total" : "Net total", data.totals.totalPaise, "grand-total"),
   ].join("")
-  const paymentRows = data.payments
+  const paymentRows = (isEstimate ? [] : data.payments)
     .map(
       (payment) => `<div class="payment-row">
         <span>${escapeHtml(payment.mode.toUpperCase())}${
@@ -124,7 +133,7 @@ export function buildThermalReceiptHtml(
     )
     .join("")
   const refundSection =
-    data.status === "paid"
+    isEstimate || data.status === "paid"
       ? ""
       : `<section class="refund">
           ${moneyRow("Refunded", Number(data.refundedPaise ?? 0))}
@@ -141,7 +150,7 @@ export function buildThermalReceiptHtml(
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${escapeHtml(data.invoiceNumber)}</title>
+  <title>${isEstimate ? "Price estimate" : escapeHtml(data.invoiceNumber)}</title>
   <style>
     @page { size: ${width}mm auto; margin: ${margin}mm; }
     * { box-sizing: border-box; }
@@ -237,12 +246,12 @@ export function buildThermalReceiptHtml(
         ? `<div class="gstin">GSTIN: ${escapeHtml(data.seller.gstin)}</div>`
         : ""
     }
-    <h2 class="tax-title">TAX INVOICE</h2>
+    <h2 class="tax-title">${isEstimate ? "PRICE ESTIMATE" : "TAX INVOICE"}</h2>
   </header>
   <div class="separator"></div>
   ${status}
   <section class="meta">
-    <div class="meta-row"><span>Invoice</span><strong>${escapeHtml(data.invoiceNumber)}</strong></div>
+    ${isEstimate ? "" : `<div class="meta-row"><span>Invoice</span><strong>${escapeHtml(data.invoiceNumber)}</strong></div>`}
     <div class="meta-row"><span>Date</span><strong>${escapeHtml(formattedDate)}</strong></div>
     <div class="meta-row"><span>Customer</span><strong>${escapeHtml(customer)}${
       phone ? `<br>${escapeHtml(phone)}` : ""
@@ -262,14 +271,14 @@ export function buildThermalReceiptHtml(
   <div class="separator"></div>
   <section>
     <div class="section-title">${data.totals.totalPaise < 0 ? "Refund" : "Payment"}</div>
-    <div class="payments">${paymentRows || '<div class="payment-row"><span>Not recorded</span></div>'}</div>
+    <div class="payments">${isEstimate
+      ? `<div class="payment-row"><span>${data.totals.totalPaise < 0 ? "No refund issued" : "No payment recorded"}</span></div>`
+      : paymentRows || '<div class="payment-row"><span>Not recorded</span></div>'}</div>
   </section>
   <footer>
-    <div>Points awarded: ${escapeHtml(data.pointsAwarded)}</div>
     ${
-      data.pointsReversed
-        ? `<div>Points reversed: ${escapeHtml(data.pointsReversed)}</div>`
-        : ""
+      isEstimate ? "" : `<div>Points awarded: ${escapeHtml(data.pointsAwarded)}</div>${data.pointsReversed
+        ? `<div>Points reversed: ${escapeHtml(data.pointsReversed)}</div>` : ""}`
     }
     <strong>Thank you</strong>
     ${
