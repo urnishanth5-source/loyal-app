@@ -130,6 +130,9 @@ export type BillingInvoiceSummary = {
   id: string
   invoiceNumber: string
   status: "paid" | "partially_refunded" | "refunded"
+  payLater?: boolean
+  payLaterPaidAt?: string | null
+  amountDuePaise?: number
   customerName?: string
   customerPhone?: string
   totalPaise: number

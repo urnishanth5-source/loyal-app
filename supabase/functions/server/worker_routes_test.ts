@@ -58,6 +58,7 @@ function fixture() {
     normalizePhone: (value) => value.replace(/\D/g, ""),
   })
   app.get(`${prefix}/state`, (c) => c.json({ worker: currentWorker() }))
+  app.get(`${prefix}/billing/invoices`, (c) => c.json({ actor: currentWorker()?.id }))
   app.get(`${prefix}/billing/invoices/:id`, (c) => c.json({ actor: currentWorker()?.id }))
   app.post(`${prefix}/rfid/cards/scan`, async (c) => c.json({ headers: workerDbHeaders(), body: await c.req.json() }))
   app.post(`${prefix}/business/:id/reward-deliveries/:requestId/resolve`, (c) => c.json({ worker: currentWorker()?.id }))
@@ -84,6 +85,8 @@ Deno.test("worker middleware denies unsafe routes, rejects other business IDs, a
   expect((await call("/billing/settings", "PUT", undefined, { businessId: 10 })).status === 403, "Workers cannot change billing settings")
   expect((await call("/billing/invoices/example?businessId=11")).status === 403, "Cross-business invoice read")
   expect((await call("/billing/invoices/example?businessId=10")).status === 200, "Scoped invoice read")
+  expect((await call("/billing/invoices?businessId=10&payLater=outstanding")).ok, "Workers can view outstanding balances for their business")
+  expect((await call("/billing/invoices/example/settle-pay-later", "POST", "Bearer owner", { businessId: 10, mode: "cash" }, undefined, fakeToken)).status === 403, "Worker sessions cannot settle invoices, even with owner transport credentials")
   expect((await call("/worker/billing-event", "POST", undefined, { businessId: 10, action: "estimate.print" })).ok, "Estimate print does not require an invoice ID")
   expect(records("business_worker_activity").some((row) => row.action === "estimate.print" && row.outcome === "requested" && Object.keys(row.details).length === 0), "Estimate print history records the request without customer or payment details")
   expect((await call("/adjust-points", "POST", undefined, { businessId: 10, delta: -3 })).status === 403, "Negative point adjustment")

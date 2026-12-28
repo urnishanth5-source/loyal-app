@@ -27,6 +27,7 @@ export type ThermalInvoiceReceiptData = ThermalReceiptBase & {
   kind?: "invoice"
   invoiceNumber: string
   status: "paid" | "partially_refunded" | "refunded"
+  amountDuePaise?: number
   payments: BillingPayment[]
   pointsAwarded: number
   pointsReversed: number
@@ -86,6 +87,8 @@ export function buildThermalReceiptHtml(
   const status =
     isEstimate
       ? '<div class="status">UNPAID · NOT A TAX INVOICE</div>'
+      : data.amountDuePaise
+      ? `<div class="status">${data.payments.length ? "BALANCE DUE" : "UNPAID"} · PAY LATER</div>`
       : data.status === "paid"
       ? ""
       : `<div class="status">${escapeHtml(data.status.replace("_", " ").toUpperCase())}</div>`
@@ -273,6 +276,7 @@ export function buildThermalReceiptHtml(
     <div class="section-title">${data.totals.totalPaise < 0 ? "Refund" : "Payment"}</div>
     <div class="payments">${isEstimate
       ? `<div class="payment-row"><span>${data.totals.totalPaise < 0 ? "No refund issued" : "No payment recorded"}</span></div>`
+      : data.amountDuePaise ? paymentRows + moneyRow("Amount due", data.amountDuePaise)
       : paymentRows || '<div class="payment-row"><span>Not recorded</span></div>'}</div>
   </section>
   <footer>

@@ -113,16 +113,21 @@ export async function downloadInvoicePdf({
   if (totals.igstPaise) totalRow("IGST", totals.igstPaise)
   totalRow("Net total", totals.totalPaise, true)
   y -= 10
+  if (invoice.payLater && !invoice.payLaterPaidAt) {
+    const outstanding = invoice.amountDuePaise ?? invoice.totalPaise
+    text(`PAY LATER | Amount due: INR ${(outstanding / 100).toFixed(2)}`, 42, 9, bold)
+    y -= 16
+  }
   text(
     `${totals.totalPaise < 0 ? "Refund" : "Payment"}: ${
       payments.length
         ? payments
             .map(
               (payment) =>
-                `${payment.mode.toUpperCase()} ${formatInr(payment.amountPaise)}`,
+                `${payment.mode.toUpperCase()} INR ${(payment.amountPaise / 100).toFixed(2)}`,
             )
             .join(" + ")
-        : formatInr(0)
+        : "INR 0.00"
     }`,
     42,
     9,

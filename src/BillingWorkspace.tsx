@@ -21,6 +21,7 @@ import {
 } from "./billing/calculations"
 import { downloadInvoicePdf } from "./billing/invoicePdf"
 import { billingSettingsWereSaved } from "./billing/settingsSave"
+import { payLaterUpdateMessage, verifyPayLaterQuote } from "./billing/payLaterCheckout"
 import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
 import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import {
@@ -713,6 +714,15 @@ export default function BillingWorkspace({
   const [payments, setPayments] = useState<BillingPayment[]>([
     { id: crypto.randomUUID(), mode: "cash", amountPaise: 0 },
   ])
+  const [deferredRowId, setDeferredRowId] = useState<string | null>(null)
+  const [completedPayments, setCompletedPayments] = useState<BillingPayment[]>([])
+  const finalizeAttempt = useRef<{ snapshot: string; key: string } | null>(null)
+  const [showPayLater, setShowPayLater] = useState(false)
+  const [outstandingBills, setOutstandingBills] = useState<BillingInvoiceSummary[] | null>(null)
+  const [outstandingError, setOutstandingError] = useState("")
+  const [outstandingRefresh, setOutstandingRefresh] = useState(0)
+  const [settlementMode, setSettlementMode] = useState<BillingPayment["mode"]>("cash")
+  const [settlementError, setSettlementError] = useState("")
   const [invoices, setInvoices] = useState<BillingInvoiceSummary[]>([])
   const [salesRange, setSalesRange] = useState<SalesRange>("month")
   const [salesFrom, setSalesFrom] = useState("")
@@ -794,10 +804,20 @@ export default function BillingWorkspace({
           (Math.max(0, totals.totalPaise) * settings.pointsPerRupee) / 100,
         )
       : 0
-  const paymentTotal = payments.reduce(
+  const payLater = deferredRowId !== null
+  const upfrontPayments = payLater
+    ? payments.filter((payment) => payment.id !== deferredRowId && payment.amountPaise > 0)
+    : payments
+  const paymentTotal = upfrontPayments.reduce(
     (sum, payment) => sum + payment.amountPaise,
     0,
   )
+  const canPayLater = totals.totalPaise > 0 && !cart.some((line) => line.lineType === "return")
+  const remainingPaise = totals.totalPaise - paymentTotal
+  const outstandingAmount = (invoice: BillingInvoiceSummary) =>
+    invoice.payLater && !invoice.payLaterPaidAt ? invoice.amountDuePaise ?? invoice.totalPaise : 0
+  const historicalOutstanding = (invoice: { pay_later?: boolean; pay_later_paid_at?: string; pay_later_amount_paise?: number; total_paise: number }) =>
+    invoice.pay_later && !invoice.pay_later_paid_at ? Number(invoice.pay_later_amount_paise ?? invoice.total_paise) : 0
   const filteredCatalog = useMemo(
     () =>
       catalog.filter((item) => {
@@ -1005,6 +1025,33 @@ export default function BillingWorkspace({
     void load()
     return () => controller.abort()
   }, [apiRequest, merchant.id, view, salesRange, customWindow, salesRefresh])
+
+  useEffect(() => {
+    if (view !== "sales" || !showPayLater) return
+    const controller = new AbortController()
+    setOutstandingBills(null)
+    setOutstandingError("")
+    const load = async () => {
+      try {
+        const rows: BillingInvoiceSummary[] = []
+        let offset: number | null = 0
+        while (offset !== null && !controller.signal.aborted) {
+          const page: { invoices: BillingInvoiceSummary[]; nextOffset?: number | null } = await apiRequest(
+            `/billing/invoices?businessId=${merchant.id}&payLater=outstanding&offset=${offset}`,
+            { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]) },
+          )
+          if (page.nextOffset === undefined) throw new Error("Pay Later requires the latest Perklyn server.")
+          rows.push(...page.invoices)
+          offset = page.nextOffset
+        }
+        if (!controller.signal.aborted) setOutstandingBills(rows)
+      } catch (error) {
+        if (!controller.signal.aborted) setOutstandingError(error instanceof Error ? error.message : "Unable to load Pay Later bills.")
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [view, showPayLater, merchant.id, apiRequest, outstandingRefresh])
 
   const fetchAllCatalogItems = async (signal?: AbortSignal) => {
     const items: CatalogItem[] = []
@@ -1858,6 +1905,7 @@ export default function BillingWorkspace({
   }
 
   const finalizeInvoice = async () => {
+    if (payLater && (!canPayLater || remainingPaise <= 0)) return
     if (!settings) {
       if (worker) setMessage("Ask the business owner to complete billing setup before you create a bill.")
       else setView("settings")
@@ -1866,32 +1914,54 @@ export default function BillingWorkspace({
     setBusy(true)
     setMessage("")
     try {
+      const sale = {
+        businessId: merchant.id,
+        lines: cart,
+        cartDiscountPaise: combinedCartDiscountPaise,
+        placeOfSupplyCode: placeOfSupply || settings.stateCode,
+        customer,
+        payLater,
+        payments: totals.totalPaise === 0 ? [] : upfrontPayments,
+        expectedTotalPaise: totals.totalPaise,
+      }
+      if (payLater) {
+        const result = await apiRequest<{ splitPayLaterReady?: boolean; quote: { totalPaise: number } }>("/billing/quote", {
+          method: "POST",
+          body: JSON.stringify({
+            businessId: sale.businessId,
+            lines: sale.lines,
+            cartDiscountPaise: sale.cartDiscountPaise,
+            placeOfSupplyCode: sale.placeOfSupplyCode,
+            payLater: true,
+          }),
+        })
+        verifyPayLaterQuote(result, sale.expectedTotalPaise)
+      }
+      const snapshot = JSON.stringify(sale)
+      if (finalizeAttempt.current?.snapshot !== snapshot)
+        finalizeAttempt.current = { snapshot, key: crypto.randomUUID() }
       const result = await apiRequest<{
         invoice: BillingInvoiceSummary
         pointsAwarded: number
       }>("/billing/invoices", {
         method: "POST",
-        body: JSON.stringify({
-          businessId: merchant.id,
-          lines: cart,
-          cartDiscountPaise: combinedCartDiscountPaise,
-          placeOfSupplyCode: placeOfSupply || settings.stateCode,
-          customer,
-          payments: totals.totalPaise === 0 ? [] : payments,
-          idempotencyKey: crypto.randomUUID(),
-        }),
+        body: JSON.stringify({ ...sale, idempotencyKey: finalizeAttempt.current.key }),
       })
       setLastInvoice(result.invoice)
+      setCompletedPayments(sale.payments)
       setMessage(
-        `${result.invoice.invoiceNumber} created. ${result.pointsAwarded} loyalty points awarded.`,
+        `${result.invoice.invoiceNumber} created${outstandingAmount(result.invoice) ? ` · ${formatInr(outstandingAmount(result.invoice))} due` : ""}. ${result.pointsAwarded} loyalty points awarded.`,
       )
       await Promise.all([loadInvoices(), loadCatalog(), onDataChanged()])
       loadSoldReport().catch(() => {
         // The completed invoice remains valid if reporting is temporarily unavailable.
       })
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to finalize invoice."
       setMessage(
-        error instanceof Error ? error.message : "Unable to finalize invoice.",
+        payLater && message === "Payment amounts must exactly match the bill total."
+          ? payLaterUpdateMessage
+          : message,
       )
     } finally {
       setBusy(false)
@@ -1899,6 +1969,7 @@ export default function BillingWorkspace({
   }
 
   const resetSale = () => {
+    finalizeAttempt.current = null
     setCart([])
     setCartDiscount("")
     setCartDiscountPercent("")
@@ -1907,6 +1978,8 @@ export default function BillingWorkspace({
     setCustomerQuery("")
     setCustomers([])
     setPayments([{ id: crypto.randomUUID(), mode: "cash", amountPaise: 0 }])
+    setDeferredRowId(null)
+    setCompletedPayments([])
     setReturnMode(false)
     setLastInvoice(null)
     setMessage("")
@@ -1929,8 +2002,10 @@ export default function BillingWorkspace({
       setInvoiceDiscountMode("amount")
       setInvoiceCatalogItem("")
       setInvoiceEditError("")
+      setSettlementError("")
+      setSettlementMode("cash")
       resetInvoiceScanner()
-      setEditingInvoice(edit && result.payments.length === 1 && result.creditNotes.length === 0)
+      setEditingInvoice(edit && !result.invoice.pay_later && result.payments.length === 1 && result.creditNotes.length === 0)
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to load invoice.",
@@ -1940,8 +2015,38 @@ export default function BillingWorkspace({
     }
   }
 
+  const settlePayLater = async () => {
+    const invoice = selectedSale?.invoice
+    if (worker || busy || !invoice?.pay_later || invoice.pay_later_paid_at) return
+    const amountDue = historicalOutstanding(invoice)
+    if (!window.confirm(`Record the remaining ${formatInr(amountDue)} received for ${invoice.invoice_number} via ${settlementMode.toUpperCase()}? This does not charge the customer.`)) return
+    setBusy(true)
+    setSettlementError("")
+    try {
+      const { invoice: updated } = await ownerApiRequest<{ invoice: BillingInvoiceSummary }>(
+        `/billing/invoices/${invoice.id}/settle-pay-later`,
+        { method: "POST", body: JSON.stringify({ businessId: merchant.id, mode: settlementMode }) },
+      )
+      if (lastInvoice?.id === updated.id) {
+        setLastInvoice(updated)
+        setCompletedPayments([...historicalInvoicePayments(selectedSale), { id: crypto.randomUUID(), mode: settlementMode, amountPaise: amountDue }])
+      }
+      setInvoices((rows) => rows.map((row) => row.id === updated.id ? updated : row))
+      setCustomSales((data) => data && { ...data, invoices: data.invoices.map((row) => row.id === updated.id ? updated : row) })
+      setOutstandingBills((rows) => rows?.filter((row) => row.id !== updated.id) ?? null)
+      setOutstandingRefresh((current) => current + 1)
+      // Close the stale invoice details immediately; no repeat settlement action is offered.
+      closeInvoice()
+      setMessage(`${updated.invoiceNumber} marked paid via ${settlementMode.toUpperCase()}.`)
+    } catch (error) {
+      setSettlementError(error instanceof Error ? error.message : "Unable to record payment.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const beginInvoiceEditing = () => {
-    if (!selectedSale?.invoice) return
+    if (!selectedSale?.invoice || selectedSale.invoice.pay_later) return
     setInvoiceEditLines(selectedSale.items.map(invoiceItemToCartLine))
     setInvoiceEditDiscount(
       String(Number(selectedSale.invoice.cart_discount_paise ?? 0) / 100 || ""),
@@ -2182,11 +2287,12 @@ export default function BillingWorkspace({
         invoiceNumber: lastInvoice.invoiceNumber,
         createdAt: lastInvoice.createdAt,
         status: lastInvoice.status,
+        amountDuePaise: outstandingAmount(lastInvoice),
         placeOfSupplyCode: placeOfSupply || settings.stateCode,
         customerName: lastInvoice.customerName,
         customerPhone: lastInvoice.customerPhone,
         totals,
-        payments,
+        payments: completedPayments,
         pointsAwarded: lastInvoice.pointsAwarded,
         pointsReversed: lastInvoice.pointsReversed,
         footerNote: settings.receiptFooter,
@@ -2219,6 +2325,7 @@ export default function BillingWorkspace({
         invoiceNumber: invoice.invoice_number,
         createdAt: invoice.created_at,
         status: invoice.status,
+        amountDuePaise: historicalOutstanding(invoice),
         placeOfSupplyCode: invoice.place_of_supply_code,
         customerName: invoice.customer_name,
         customerPhone: invoice.customer_phone,
@@ -2292,9 +2399,10 @@ export default function BillingWorkspace({
               </section>
             ) : lastInvoice ? (
               <section className="billing-success">
-                <span>Invoice completed</span>
+                <span>{lastInvoice.payLater && !lastInvoice.payLaterPaidAt ? "Invoice created · Pay Later" : "Invoice completed"}</span>
                 <strong>{lastInvoice.invoiceNumber}</strong>
                 <b>{formatInr(lastInvoice.totalPaise)}</b>
+                {outstandingAmount(lastInvoice) > 0 && <small>Pay Later · {formatInr(outstandingAmount(lastInvoice))} due</small>}
                 <small>
                   {lastInvoice.pointsAwarded} loyalty points awarded
                 </small>
@@ -2313,7 +2421,7 @@ export default function BillingWorkspace({
                         invoice: lastInvoice,
                         settings,
                         totals,
-                        payments,
+                        payments: completedPayments,
                       })
                     }}
                   >
@@ -2793,7 +2901,7 @@ export default function BillingWorkspace({
                       </WorkspaceButton>
                     </div>
                   </fieldset>
-                  {totals.totalPaise !== 0 && (
+                  {(totals.totalPaise !== 0 || payLater) && (
                     <div className="billing-payments">
                       <div className="billing-section-head">
                         <b>
@@ -2801,33 +2909,47 @@ export default function BillingWorkspace({
                             ? "Refund method"
                             : "Payments"}
                         </b>
-                        <button onClick={addPayment}>+ Split payment</button>
+                        <button onClick={addPayment} disabled={busy}>+ Split payment</button>
                       </div>
-                      {payments.map((payment) => (
+                      {payLater && <p className="mb-2 text-sm" role="status">
+                        {!canPayLater ? "Pay Later requires a positive sale without returns." : remainingPaise <= 0
+                          ? "Reduce the upfront payment to leave a balance, or switch off Pay Later."
+                          : `${formatInr(paymentTotal)} paid now · ${formatInr(remainingPaise)} due later. Loyalty points are recorded for the full sale.`}
+                      </p>}
+                      {payments.map((payment, index) => (
                         <div className="billing-payment-row" key={payment.id}>
                           <select
-                            value={payment.mode}
-                            onChange={(event) =>
+                            aria-label={`Payment method ${index + 1}`}
+                            value={deferredRowId === payment.id ? "pay_later" : payment.mode}
+                            onChange={(event) => {
+                              if (event.target.value === "pay_later") { setDeferredRowId(payment.id); return }
+                              if (deferredRowId === payment.id) setDeferredRowId(null)
+                              const mode = event.target.value as BillingPayment["mode"]
                               setPayments((items) =>
                                 items.map((item) =>
                                   item.id === payment.id
                                     ? {
                                         ...item,
-                                        mode: event.target
-                                          .value as BillingPayment["mode"],
+                                        mode,
                                       }
                                     : item,
                                 ),
                               )
-                            }
+                            }}
                           >
                             <option value="cash">Cash</option>
                             <option value="upi">UPI</option>
                             <option value="card">Card</option>
+                            {(deferredRowId === payment.id || (canPayLater && !payLater)) && <option value="pay_later">Pay Later</option>}
                           </select>
+                          {deferredRowId === payment.id ? (
+                            <input aria-label="Balance to pay later" readOnly value={formatInr(canPayLater ? Math.max(0, remainingPaise) : 0)} />
+                          ) : <>
                           <input
+                            aria-label={`Payment ${index + 1} amount`}
                             type="number"
                             min="0"
+                            step="0.01"
                             value={payment.amountPaise / 100 || ""}
                             onChange={(event) =>
                               setPayments((items) =>
@@ -2846,6 +2968,7 @@ export default function BillingWorkspace({
                             placeholder="Amount ₹"
                           />
                           <input
+                            aria-label={`Payment ${index + 1} reference`}
                             value={payment.reference ?? ""}
                             onChange={(event) =>
                               setPayments((items) =>
@@ -2861,6 +2984,7 @@ export default function BillingWorkspace({
                             }
                             placeholder="Reference"
                           />
+                          </>}
                         </div>
                       ))}
                     </div>
@@ -2869,13 +2993,15 @@ export default function BillingWorkspace({
                     disabled={
                       busy ||
                       !cart.length ||
-                      (totals.totalPaise !== 0 &&
+                      (payLater ? !canPayLater || remainingPaise <= 0 : totals.totalPaise !== 0 &&
                         paymentTotal !== Math.abs(totals.totalPaise))
                     }
                     onClick={finalizeInvoice}
                   >
                     {busy
                       ? "Finalizing…"
+                      : payLater
+                        ? canPayLater && remainingPaise > 0 ? `Create bill · ${formatInr(remainingPaise)} due later` : "Check payment amounts"
                       : totals.totalPaise === 0
                         ? "Create zero-value bill"
                         : paymentTotal !== Math.abs(totals.totalPaise)
@@ -3628,6 +3754,31 @@ export default function BillingWorkspace({
         )}
         {view === "sales" && (
           <div className="billing-sales-workspace">
+            <nav aria-label="Sales views" className="mb-3 flex flex-wrap gap-2">
+              <WorkspaceButton secondary active={!showPayLater} onClick={() => setShowPayLater(false)}>Sales overview</WorkspaceButton>
+              <WorkspaceButton secondary active={showPayLater} onClick={() => setShowPayLater(true)}>Pay Later bills</WorkspaceButton>
+            </nav>
+            {showPayLater ? <section className="billing-panel">
+              <div className="billing-section-head">
+                <div>
+                  <span>Pay Later bills · all dates</span>
+                  <b>{outstandingBills ? `${formatInr(outstandingBills.reduce((total, invoice) => total + outstandingAmount(invoice), 0))} outstanding · ${outstandingBills.length} bills` : "Outstanding balances"}</b>
+                </div>
+                <WorkspaceButton secondary onClick={() => setOutstandingRefresh((current) => current + 1)}>Refresh</WorkspaceButton>
+              </div>
+              {worker && <p className="my-2 text-sm">Only the business owner can record a payment.</p>}
+              {outstandingError ? <p role="alert" className="billing-search-empty">{outstandingError}</p> : !outstandingBills ? <p role="status" className="billing-search-empty">Loading Pay Later bills…</p> : outstandingBills.length === 0 ? <p className="billing-search-empty">No outstanding Pay Later bills.</p> : (
+                <div className="billing-sales-list">
+                  {outstandingBills.map((invoice) => <div className="billing-sales-row" key={invoice.id}>
+                    <button className="min-h-11" onClick={() => openInvoice(invoice.id)}>
+                      <span><b>{invoice.invoiceNumber}</b><small>{invoice.customerName || "Walk-in"} · {new Date(invoice.createdAt).toLocaleString("en-IN")}</small></span>
+                      <em>Unpaid</em>
+                      <strong>{formatInr(outstandingAmount(invoice))} due</strong>
+                    </button>
+                  </div>)}
+                </div>
+              )}
+            </section> : <>
             <section className="billing-panel billing-sales-overview">
               <div className="billing-section-head">
                 <div>
@@ -3750,7 +3901,7 @@ export default function BillingWorkspace({
                           {new Date(invoice.createdAt).toLocaleString("en-IN")}
                         </small>
                       </span>
-                      <em>{invoice.status.replace("_", " ")}</em>
+                      <em>{outstandingAmount(invoice) > 0 ? `${formatInr(outstandingAmount(invoice))} due` : invoice.status.replace("_", " ")}</em>
                       <strong>{formatInr(invoice.totalPaise)}</strong>
                     </button>
                     <div className="billing-invoice-row-actions">
@@ -3758,6 +3909,7 @@ export default function BillingWorkspace({
                         className="billing-edit-invoice"
                         disabled={
                           invoice.status !== "paid" ||
+                          invoice.payLater ||
                           invoice.returnSubtotalPaise > 0 ||
                           busy
                         }
@@ -3767,7 +3919,7 @@ export default function BillingWorkspace({
                       </button>
                       <button
                         className="billing-delete-invoice"
-                        disabled={invoice.status !== "paid" || busy}
+                        disabled={invoice.status !== "paid" || invoice.payLater || busy}
                         onClick={() =>
                           deleteInvoice(invoice.id, invoice.invoiceNumber)
                         }
@@ -3784,6 +3936,7 @@ export default function BillingWorkspace({
                 )}
               </div>
             </section>
+            </>}
             </>}
           </div>
         )}
@@ -3830,7 +3983,8 @@ export default function BillingWorkspace({
                 </span>
                 <span>
                   Status
-                  <b>{selectedSale.invoice.status.replace("_", " ")}</b>
+                  <b>{historicalOutstanding(selectedSale.invoice) > 0 ? "Pay Later · Balance due" : selectedSale.invoice.status.replace("_", " ")}</b>
+                  {selectedSale.invoice.pay_later_paid_at && <small>Payment recorded {new Date(selectedSale.invoice.pay_later_paid_at).toLocaleString("en-IN")}</small>}
                 </span>
                 <span>
                   Total
@@ -4195,7 +4349,22 @@ export default function BillingWorkspace({
               )}
               {editingInvoice && <p className="my-3 text-sm">Saving updates the original bill and its recorded payment amount. It does not charge or refund the customer.</p>}
               {invoiceEditError && editingInvoice && <p className="my-2 text-sm font-semibold" role="alert">{invoiceEditError}</p>}
-              {!editingInvoice && selectedSale.payments.length !== 1 && <p className="my-2 text-sm">Only bills with one recorded payment can be edited here.</p>}
+              {!editingInvoice && !selectedSale.invoice.pay_later && selectedSale.payments.length !== 1 && <p className="my-2 text-sm">Only bills with one recorded payment can be edited here.</p>}
+              {selectedSale.invoice.pay_later && !selectedSale.invoice.pay_later_paid_at && <section className="my-3 grid gap-3 rounded-xl border border-current/20 p-3" aria-label="Pay Later balance">
+                <b>Amount due: {formatInr(historicalOutstanding(selectedSale.invoice))}</b>
+                <p className="text-sm">Paid so far: {formatInr(Number(selectedSale.invoice.total_paise) - historicalOutstanding(selectedSale.invoice))}</p>
+                {worker ? <p className="text-sm">Only the business owner can mark this bill paid.</p> : <>
+                  <label className="grid max-w-xs gap-1 text-sm">
+                    Payment received via
+                    <select className="field min-h-11" value={settlementMode} disabled={busy} onChange={(event) => setSettlementMode(event.target.value as BillingPayment["mode"])}>
+                      <option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option>
+                    </select>
+                  </label>
+                  <div><WorkspaceButton disabled={busy} onClick={settlePayLater}>{busy ? "Recording payment…" : "Mark paid"}</WorkspaceButton></div>
+                  <p className="text-sm">Record the remaining balance after receiving it. This does not charge the customer or award points again.</p>
+                  {settlementError && <p className="text-sm font-semibold" role="alert">{settlementError}</p>}
+                </>}
+              </section>}
               <div className="billing-detail-actions">
                 {editingInvoice ? (
                   <>
@@ -4215,6 +4384,7 @@ export default function BillingWorkspace({
                     secondary
                     disabled={
                       selectedSale.invoice.status !== "paid" ||
+                      selectedSale.invoice.pay_later ||
                       Number(selectedSale.invoice.return_subtotal_paise) > 0 ||
                       selectedSale.payments.length !== 1 ||
                       selectedSale.creditNotes.length > 0
@@ -4253,6 +4423,9 @@ export default function BillingWorkspace({
                         id: invoice.id,
                         invoiceNumber: invoice.invoice_number,
                         status: invoice.status,
+                        payLater: invoice.pay_later,
+                        payLaterPaidAt: invoice.pay_later_paid_at,
+                        amountDuePaise: historicalOutstanding(invoice),
                         customerName: invoice.customer_name,
                         customerPhone: invoice.customer_phone,
                         totalPaise: Number(invoice.total_paise),
@@ -4280,6 +4453,7 @@ export default function BillingWorkspace({
                   Download PDF
                 </WorkspaceButton>
                 {selectedSale.invoice.status !== "refunded" &&
+                  (!selectedSale.invoice.pay_later || selectedSale.invoice.pay_later_paid_at) &&
                   Number(selectedSale.invoice.return_subtotal_paise) === 0 && (
                   <WorkspaceButton disabled={busy} onClick={refundInvoice}>
                     Create full credit note

@@ -68,6 +68,28 @@ const receipt = (
 })
 
 describe("thermal receipt", () => {
+  it("shows money already received and the remaining amount on a split Pay Later bill", () => {
+    for (const width of [58, 80] as const) {
+      const html = buildThermalReceiptHtml(receipt({
+        amountDuePaise: 50000,
+        payments: [{ id: "first-part", mode: "cash", amountPaise: 40000 }],
+      }), width)
+      expect(html).toContain("BALANCE DUE · PAY LATER")
+      expect(html).toContain("CASH")
+      expect(html).toContain("₹400.00")
+      expect(html).toContain("Amount due")
+      expect(html).toContain("₹500.00")
+    }
+  })
+  it("prints the outstanding balance on Pay Later invoices without showing a payment", () => {
+    for (const width of [58, 80] as const) {
+      const html = buildThermalReceiptHtml(receipt({ amountDuePaise: 90000, payments: [] }), width)
+      expect(html).toContain("UNPAID · PAY LATER")
+      expect(html).toContain("Amount due")
+      expect(html).toContain("INV/2026-27/000001")
+      expect(html).not.toContain("Not recorded")
+    }
+  })
   it.each([58, 80] as const)("uses the %i mm layout for an unpaid estimate without invoice or payment data", (width) => {
     const html = buildThermalReceiptHtml({ ...receipt(), kind: "estimate" }, width)
     expect(html).toContain(`@page { size: ${width}mm auto`)

@@ -3672,6 +3672,20 @@ app.post(`${prefix}/billing/quote`, async (c) => {
     const points = body.customerPhone
       ? Math.floor((quote.totalPaise * Number(settings.points_per_rupee)) / 100)
       : 0
+    if (body.payLater === true) {
+      const { error } = await adminClient()
+        .from("billing_invoices")
+        .select("pay_later_amount_paise,pay_later_payment_id")
+        .eq("business_id", businessId)
+        .limit(0)
+      if (error?.code === "42703" || error?.code === "PGRST204")
+        return c.json({
+          code: "PAY_LATER_SETUP_REQUIRED",
+          error: "Pay Later setup is incomplete. Ask the owner to apply the Pay Later database migrations and redeploy the Supabase Edge Function, then retry.",
+        }, 503)
+      if (error) return c.json({ error: "Unable to check Pay Later setup. Try again shortly." }, 503)
+      return c.json({ quote, points, splitPayLaterReady: true })
+    }
     return c.json({ quote, points })
   } catch (error: any) {
     return c.json({ error: error?.message ?? "Unable to calculate bill." }, 400)
@@ -3693,9 +3707,13 @@ const invoiceSummaryResponse = (row: any) => ({
   pointsAwarded: Number(row.points_awarded),
   pointsReversed: Number(row.points_reversed),
   createdAt: row.created_at,
+  payLater: Boolean(row.pay_later),
+  payLaterPaidAt: row.pay_later_paid_at ?? null,
+  amountDuePaise: row.pay_later && !row.pay_later_paid_at ? Number(row.pay_later_amount_paise ?? row.total_paise) : 0,
 })
 
 const accountingAccountNames: Record<string, string> = {
+  RECEIVABLES: "Accounts receivable",
   CASH: "Cash",
   BANK: "Bank",
   UPI: "UPI",
@@ -3931,14 +3949,17 @@ app.get(`${prefix}/billing/accounts`, async (c) => {
   const manualEntries = (manualResult.data ?? []).map(
     accountingManualEntryResponse,
   )
+  const isPayLaterSettlement = (invoice: any, payment: any) =>
+    Boolean(invoice.pay_later_paid_at) && (!invoice.pay_later_payment_id || invoice.pay_later_payment_id === payment.id)
   const invoiceEntries = (invoiceResult.data ?? []).map((invoice: any) => {
-    const lines = (invoice.billing_payments ?? []).map((payment: any) =>
+    const lines = (invoice.billing_payments ?? []).filter((payment: any) => !isPayLaterSettlement(invoice, payment)).map((payment: any) =>
       accountingLine(
         String(payment.payment_mode).toUpperCase(),
         Number(payment.amount_paise),
         0,
       ),
     )
+    if (invoice.pay_later) lines.push(accountingLine("RECEIVABLES", Number(invoice.pay_later_amount_paise ?? invoice.total_paise)))
     lines.push(accountingLine("SALES", 0, Number(invoice.taxable_paise)))
     if (Number(invoice.cgst_paise) > 0)
       lines.push(accountingLine("OUTPUT_CGST", 0, Number(invoice.cgst_paise)))
@@ -3959,6 +3980,23 @@ app.get(`${prefix}/billing/accounts`, async (c) => {
       lines,
     }
   })
+  const settlementEntries = (invoiceResult.data ?? []).flatMap((invoice: any) =>
+    (invoice.billing_payments ?? []).filter((payment: any) => isPayLaterSettlement(invoice, payment)).map((payment: any) => ({
+      id: `settlement:${payment.id}`,
+      entryDate: String(payment.created_at).slice(0, 10),
+      entryType: "payment",
+      description: `Payment for ${invoice.invoice_number}`,
+      reference: payment.reference ?? "",
+      sourceType: "invoice",
+      sourceId: invoice.id,
+      voidedAt: null,
+      createdAt: payment.created_at,
+      lines: [
+        accountingLine(String(payment.payment_mode).toUpperCase(), Number(payment.amount_paise)),
+        accountingLine("RECEIVABLES", 0, Number(payment.amount_paise)),
+      ],
+    })),
+  )
   const creditEntries = (creditResult.data ?? []).map((credit: any) => {
     const lines = [
       accountingLine("SALES", Number(credit.taxable_paise), 0),
@@ -3987,7 +4025,7 @@ app.get(`${prefix}/billing/accounts`, async (c) => {
       lines,
     }
   })
-  const entries = [...manualEntries, ...invoiceEntries, ...creditEntries].sort(
+  const entries = [...manualEntries, ...invoiceEntries, ...settlementEntries, ...creditEntries].sort(
     (left: any, right: any) =>
       String(right.entryDate).localeCompare(String(left.entryDate)) ||
       String(right.createdAt).localeCompare(String(left.createdAt)),
@@ -4195,6 +4233,8 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       settings.state_code,
       String(body.placeOfSupplyCode || settings.state_code),
     )
+    if (body.expectedTotalPaise !== undefined && quote.totalPaise !== body.expectedTotalPaise)
+      return c.json({ code: "BILL_TOTAL_CHANGED", error: `The bill wasn't created. The server calculated ₹${(quote.totalPaise / 100).toFixed(2)}. Review the bill and payment before retrying.` }, 409)
     const payments = Array.isArray(body.payments)
       ? body.payments.map((payment: any) => ({
           id: crypto.randomUUID(),
@@ -4205,8 +4245,9 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
             .slice(0, 120),
         }))
       : []
+    const payLater = body.payLater === true
     if (
-      (quote.totalPaise !== 0 && payments.length < 1) ||
+      (!payLater && quote.totalPaise !== 0 && payments.length < 1) ||
       payments.some(
         (payment: any) =>
           !validPaymentModes.has(payment.payment_mode) ||
@@ -4218,12 +4259,10 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
           ? "Add valid refund details."
           : "Add valid payment details.",
       )
-    if (
-      payments.reduce(
-        (sum: number, payment: any) => sum + payment.amount_paise,
-        0,
-      ) !== Math.abs(quote.totalPaise)
-    )
+    const upfrontPaise = payments.reduce((sum: number, payment: any) => sum + payment.amount_paise, 0)
+    if (payLater && (quote.totalPaise <= upfrontPaise || quote.lines.some((line: any) => line.lineType === "return")))
+      throw new Error("Pay Later requires a positive outstanding balance and no returns.")
+    if (!payLater && upfrontPaise !== Math.abs(quote.totalPaise))
       throw new Error(
         quote.totalPaise < 0
           ? "Refund amounts must exactly match the return total."
@@ -4286,7 +4325,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       total_paise: line.totalPaise,
     }))
     const { data: result, error } = await adminClient().rpc(
-      "perklyn_finalize_billing_invoice",
+      payLater ? "perklyn_finalize_split_pay_later_invoice" : "perklyn_finalize_billing_invoice",
       {
         p_business_id: businessId,
         p_owner_user_id: businessOwnerId,
@@ -4324,7 +4363,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
     )
     if (error) throw error
     const invoice = result.invoice
-    if (membership && pointsAwarded > 0) {
+    if (membership && pointsAwarded > 0 && !result.duplicate) {
       const customerLogin = await resolveCustomerUser(membership.phone)
       if (customerLogin)
         background(
@@ -4348,7 +4387,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
         invoice: invoiceSummaryResponse(invoice),
         balance: result.balance,
         quote,
-        pointsAwarded,
+        pointsAwarded: Number(invoice.points_awarded),
       },
       result.duplicate ? 200 : 201,
     )
@@ -4373,28 +4412,34 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
   const from = c.req.query("from")
   const to = c.req.query("to")
   const hasDateRange = from !== undefined || to !== undefined
+  const outstanding = c.req.query("payLater") === "outstanding"
   const offset = Number(c.req.query("offset") ?? 0)
   const start = Date.parse(from ?? "")
   const end = Date.parse(to ?? "")
   if (hasDateRange && (!Number.isFinite(start) || !Number.isFinite(end) || start >= end || !Number.isSafeInteger(offset) || offset < 0))
     return c.json({ error: "Select a valid invoice date range." }, 400)
+  if (outstanding && (!Number.isSafeInteger(offset) || offset < 0))
+    return c.json({ error: "Invalid invoice offset." }, 400)
   let request = adminClient()
     .from("billing_invoices")
     .select("*")
     .eq("business_id", businessId)
     .order("created_at", { ascending: false })
+  if (hasDateRange || outstanding)
+    request = request.eq("owner_user_id", businessOwnerId).order("id", { ascending: false })
   if (hasDateRange)
-    request = request.eq("owner_user_id", businessOwnerId)
-      .gte("created_at", new Date(start).toISOString()).lt("created_at", new Date(end).toISOString())
-      .order("id", { ascending: false })
+    request = request.gte("created_at", new Date(start).toISOString()).lt("created_at", new Date(end).toISOString())
+  if (outstanding)
+    request = request.eq("pay_later", true).is("pay_later_paid_at", null)
   if (query)
     request = request.or(
       `invoice_number.ilike.%${query}%,customer_name.ilike.%${query}%,customer_phone.ilike.%${query}%`,
     )
-  const { data, error } = await (hasDateRange ? request.range(offset, offset + 100) : request.limit(100))
+  const paginated = hasDateRange || outstanding
+  const { data, error } = await (paginated ? request.range(offset, offset + 100) : request.limit(100))
   if (error) throw error
   const rows = data ?? []
-  return c.json({ invoices: rows.slice(0, 100).map(invoiceSummaryResponse), ...(hasDateRange ? { nextOffset: rows.length > 100 ? offset + 100 : null } : {}) })
+  return c.json({ invoices: rows.slice(0, 100).map(invoiceSummaryResponse), ...(paginated ? { nextOffset: rows.length > 100 ? offset + 100 : null } : {}) })
 })
 
 app.get(`${prefix}/billing/insights/customers`, async (c) => {
@@ -4603,6 +4648,32 @@ app.get(`${prefix}/billing/invoices/:id`, async (c) => {
   })
 })
 
+app.post(`${prefix}/billing/invoices/:id/settle-pay-later`, async (c) => {
+  if (currentWorker()) return c.json({ error: "Only the business owner can record payment." }, 403)
+  const user = await authenticatedUser(c)
+  if (!user) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json().catch(() => null)
+  const businessId = Number(body?.businessId)
+  const invoiceId = c.req.param("id")
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !validUuid(invoiceId) || !validPaymentModes.has(body?.mode))
+    return c.json({ error: "Select an invoice and a valid payment method." }, 400)
+  if (!(await ownedBusiness(businessId, user.id, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  const { data, error } = await adminClient().rpc("perklyn_settle_pay_later_invoice", {
+    p_business_id: businessId,
+    p_owner_user_id: user.id,
+    p_invoice_id: invoiceId,
+    p_payment_id: crypto.randomUUID(),
+    p_mode: body.mode,
+    p_reference: cleanText(body.reference, 120),
+  })
+  if (error) throw error
+  if (data?.outcome === "not_found") return c.json({ error: "Invoice not found." }, 404)
+  if (data?.outcome !== "paid")
+    return c.json({ error: "This invoice has no outstanding Pay Later balance." }, 409)
+  return c.json({ invoice: invoiceSummaryResponse(data.invoice) })
+})
+
 app.put(`${prefix}/billing/invoices/:id`, async (c) => {
   const actor = await businessOperationActor(c)
   if (!actor) return c.json({ error: "Unauthorized" }, 401)
@@ -4627,6 +4698,8 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
   if (invoiceResult.error || !invoiceResult.data)
     return c.json({ error: "Invoice not found." }, 404)
   if (itemsResult.error) throw itemsResult.error
+  if (invoiceResult.data.pay_later)
+    return c.json({ error: "Pay Later bills cannot be edited." }, 409)
   if (
     invoiceResult.data.transaction_type === "return" ||
     (itemsResult.data ?? []).some(
@@ -4800,6 +4873,8 @@ app.post(`${prefix}/billing/invoices/:id/credit-notes`, async (c) => {
     .single()
   if (invoiceError || !invoice)
     return c.json({ error: "Invoice not found." }, 404)
+  if (invoice.pay_later && !invoice.pay_later_paid_at)
+    return c.json({ error: "An unpaid Pay Later bill cannot issue a refund." }, 409)
   const { data: settings } = await adminClient()
     .from("billing_settings")
     .select("*")
