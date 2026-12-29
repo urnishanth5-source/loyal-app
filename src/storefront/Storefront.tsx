@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { projectId, publicAnonKey } from "../../utils/supabase/info"
+import { projectId, publicAnonKey } from "@/backendConfig"
 import { accents, money, whatsappLink, type Photo, type Product, type StoreView } from "../../supabase/functions/server/storefront_model"
 
 const control = "inline-flex min-h-11 items-center justify-center rounded-xl px-4 py-2 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-current"

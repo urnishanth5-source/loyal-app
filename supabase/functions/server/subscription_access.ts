@@ -65,7 +65,7 @@ export const resolveSubscriptionAccess = (
   const periodEnds = subscription?.current_period_end
     ? new Date(subscription.current_period_end).getTime()
     : 0
-  const hasPaidPeriod = !subscription?.dodo_subscription_id || periodEnds > now
+  const hasPaidPeriod = (!subscription?.dodo_subscription_id && !subscription?.cashfree_sandbox) || periodEnds > now
   let active =
     exempt ||
     subscription.status === "exempt" ||

@@ -1,4 +1,5 @@
 import { Webhook } from "npm:standardwebhooks@1.0.0"
+import { isStagingSupabaseUrl } from "./staging_target.ts"
 
 export const dodoMode = () => {
   const mode = Deno.env.get("DODO_PAYMENTS_MODE")?.trim() || "test"
@@ -6,8 +7,10 @@ export const dodoMode = () => {
   return mode
 }
 
-const apiKey = () => (Deno.env.get("DODO_API_KEY") ?? "").trim()
-export const dodoWebhookSecret = () => (Deno.env.get("DODO_PAYMENTS_WEBHOOK_SECRET") ?? "").trim()
+const dodoSecret = (name: string) =>
+  isStagingSupabaseUrl(Deno.env.get("SUPABASE_URL")) ? "" : (Deno.env.get(name) ?? "").trim()
+const apiKey = () => dodoSecret("DODO_API_KEY")
+export const dodoWebhookSecret = () => dodoSecret("DODO_PAYMENTS_WEBHOOK_SECRET")
 export const freeDodoProduct = () => Deno.env.get("DODO_FREE_PRODUCT_ID")?.trim() ||
   (dodoMode() === "live" ? "pdt_0NuFwrnIrhVTFfaqJBtOO" : "")
 export const checkoutEnabled = () => {

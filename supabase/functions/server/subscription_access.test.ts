@@ -11,6 +11,12 @@ const paid = (patch: Record<string, unknown> = {}) => ({
 })
 
 describe("subscription access", () => {
+  it("limits Cashfree Sandbox access to a verified paid period without changing legacy access", () => {
+    expect(resolveSubscriptionAccess(paid({ cashfree_sandbox: true }), "billing", now).active).toBe(false)
+    expect(resolveSubscriptionAccess(paid({ cashfree_sandbox: true, current_period_end: "2026-04-02Z" }), "billing", now).active).toBe(true)
+    expect(resolveSubscriptionAccess(paid({ cashfree_sandbox: true, current_period_end: "2026-03-31Z" }), "billing", now).active).toBe(false)
+    expect(resolveSubscriptionAccess(paid(), "billing", now).active).toBe(true)
+  })
   it("grandfathers businesses without subscription state", () => {
     expect(resolveSubscriptionAccess(null, "accounts", now).active).toBe(true)
   })

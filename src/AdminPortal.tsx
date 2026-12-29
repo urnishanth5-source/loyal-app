@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
-import { projectId, publicAnonKey } from "../utils/supabase/info"
+import { projectId, publicAnonKey } from "@/backendConfig"
 import { countryCallingCodes } from "./countryCallingCodes"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"

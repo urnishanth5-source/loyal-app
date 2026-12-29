@@ -153,7 +153,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const owned = await business(c, body.businessId)
       if (owned.error) return owned.error
       const { subscription, user, merchant } = owned
-      if (!subscription?.payment_required ||
+      if (!subscription?.payment_required || subscription.cashfree_sandbox ||
         ["active", "authenticated", "cancel_at_period_end"].includes(subscription.status) ||
         (subscription.dodo_subscription_id && !["cancelled", "completed"].includes(subscription.status)))
         return c.json({ error: "This business already has a subscription or does not require one." }, 409)

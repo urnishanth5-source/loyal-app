@@ -1,42 +1,50 @@
-import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type HtmlTagDescriptor, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 
 import siteConfiguration from './.figma/make/site.json'
+import vercelConfiguration from './vercel.json'
+import { requireStagingAnonKey, STAGING_KEY_NAME, STAGING_OUTPUT, stagingVercelOutput } from './staging/build_config'
 
+const staticPaths = ['/admin', '/download', '/dowload', '/organization', '/delete-account-request']
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   // .figma/make/deploy-preview passes `--mode development` for cached-preview builds.
   const emitSourcemaps = mode === 'development'
+  const staging = mode === 'staging'
+  const outDir = staging ? `${STAGING_OUTPUT}/static` : 'dist'
+  const stagingKey = staging
+    ? requireStagingAnonKey(loadEnv(mode, process.cwd(), STAGING_KEY_NAME)[STAGING_KEY_NAME])
+    : undefined
 
   return {
-    base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
+    base: !staging && process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
+    ...(staging ? { envPrefix: [], define: { __PERKLYN_STAGING_ANON_KEY__: JSON.stringify(stagingKey) } } : {}),
     build: {
+      ...(staging ? { outDir, emptyOutDir: true } : {}),
       sourcemap: emitSourcemaps ? 'inline' : false,
       minify: !emitSourcemaps,
     },
     plugins: [
 react(),
       tailwindcss(),
-      figmaSiteConfiguration(siteConfiguration),
+      figmaSiteConfiguration(staging
+        ? { ...siteConfiguration, robots: { index: false }, analytics: undefined, customScripts: undefined }
+        : siteConfiguration),
       figmaErrorOverlayReplay(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
-      staticReactRoutes([
-        '/admin',
-        '/download',
-        '/dowload',
-        '/organization',
-        '/delete-account-request',
-      ]),
+      staticReactRoutes(staticPaths, outDir),
+      ...(staging ? [stagingVercelArtifact()] : []),
     ],
     resolve: {
-      alias: {
-        '@': path.resolve(__dirname, './src'),
-      },
+      alias: [
+        ...(staging ? [{ find: /^@\/backendConfig$/, replacement: path.resolve(__dirname, './src/backendConfig.staging.ts') }] : []),
+        { find: '@', replacement: path.resolve(__dirname, './src') },
+      ],
     },
     server: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
@@ -55,19 +63,31 @@ react(),
   }
 })
 
-function staticReactRoutes(routes: string[]): Plugin {
+function staticReactRoutes(routes: string[], outDir: string): Plugin {
   return {
     name: 'perklyn-static-react-routes',
     apply: 'build',
     async closeBundle() {
-      const entryHtml = await readFile(path.resolve('dist/index.html'), 'utf8')
+      const entryHtml = await readFile(path.resolve(outDir, 'index.html'), 'utf8')
       await Promise.all(
         routes.map(async (route) => {
-          const directory = path.resolve('dist', route.replace(/^\/+/, ''))
+          const directory = path.resolve(outDir, route.replace(/^\/+/, ''))
           await mkdir(directory, { recursive: true })
           await writeFile(path.join(directory, 'index.html'), entryHtml)
         }),
       )
+    },
+  }
+}
+
+function stagingVercelArtifact(): Plugin {
+  return {
+    name: 'perklyn-staging-vercel-output',
+    apply: 'build',
+    async closeBundle() {
+      const headers = Object.fromEntries(vercelConfiguration.headers[0].headers.map(({ key, value }) => [key, value]))
+      const config = stagingVercelOutput(headers, ['/pricing', ...staticPaths])
+      await writeFile(path.resolve(STAGING_OUTPUT, 'config.json'), `${JSON.stringify(config, null, 2)}\n`)
     },
   }
 }

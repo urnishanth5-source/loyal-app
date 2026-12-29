@@ -11,6 +11,7 @@ import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./s
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
+import { isStagingSupabaseUrl, STAGING_SITE_ORIGIN } from "./staging_target.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -164,7 +165,8 @@ const subscriptionResponse = (access: any) => {
     accessOverride: subscription?.access_override ?? "none",
     pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
     hasDodoBilling: Boolean(subscription?.dodo_customer_id && subscription?.dodo_mode === dodoMode()),
-    canStartCheckout: Boolean(subscription?.payment_required && !["active", "authenticated", "cancel_at_period_end"].includes(subscription.status)
+    ...(subscription?.cashfree_sandbox ? { cashfreeSandbox: true } : {}),
+    canStartCheckout: Boolean(subscription?.payment_required && !subscription.cashfree_sandbox && !["active", "authenticated", "cancel_at_period_end"].includes(subscription.status)
       && (!subscription.dodo_subscription_id || ["cancelled", "completed"].includes(subscription.status))),
   }
 }
@@ -947,6 +949,7 @@ const allowedOrigins = new Set([
   ...configuredOrigins,
 ])
 const isAllowedOrigin = (origin: string) => {
+  if (isStagingSupabaseUrl(Deno.env.get("SUPABASE_URL"))) return origin === STAGING_SITE_ORIGIN
   if (allowedOrigins.has(origin)) return true
   try {
     const url = new URL(origin)
@@ -1857,7 +1860,8 @@ app.post(`${prefix}/login`, async (c) => {
     const businesses = Array.isArray(state?.businesses) ? state.businesses : []
     if (businesses.length > 0) {
       const access = await partitionBusinessAccess(businesses)
-      if (access.active.length === 0)
+      if (access.active.length === 0 &&
+        !access.restricted.some((business) => business.subscription.cashfreeSandbox && business.subscription.accessOverride !== "force_restricted"))
         return c.json(
           {
             error: `Business ID ${access.paused.map((business: any) => business.id).join(", ")} is paused. Please contact Perklyn support.`,
