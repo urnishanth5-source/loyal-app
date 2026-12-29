@@ -9,6 +9,7 @@ type ConnectCustomer = {
 }
 
 type IslandView = "home" | "add" | "issue" | "manual" | "nfc" | "rfid"
+type PointFeatures = Record<"points" | "nfc" | "rfid", boolean>
 type SetupPlatform = "windows" | "android" | "desktop-unavailable"
 
 type DesktopBridge = {
@@ -35,6 +36,7 @@ function ConnectIsland({
   businessName,
   customers,
   desktopMode,
+  features,
   onAddCustomer,
   onIssueManual,
   onIssueNfc,
@@ -43,6 +45,7 @@ function ConnectIsland({
   businessName: string
   customers: ConnectCustomer[]
   desktopMode: boolean
+  features: PointFeatures
   onAddCustomer: (name: string, phone: string) => Promise<void>
   onIssueManual: (customerId: number, points: number) => Promise<void>
   onIssueNfc: (points: number, reason: string) => Promise<void>
@@ -236,17 +239,17 @@ function ConnectIsland({
           )}
           {view === "issue" && (
             <div className="connect-issue-options">
-              <button type="button" onClick={() => setView("manual")}>
+              <button type="button" disabled={!features.points} onClick={() => setView("manual")}>
                 <b>Manual</b>
-                <small>Search customer and add points</small>
+                <small>{features.points ? "Search customer and add points" : "Not enabled for this business"}</small>
               </button>
-              <button type="button" onClick={() => setView("nfc")}>
+              <button type="button" disabled={!features.nfc} onClick={() => setView("nfc")}>
                 <b>NFC</b>
-                <small>Issue with an activated card</small>
+                <small>{features.nfc ? "Issue with an activated card" : "Not enabled for this business"}</small>
               </button>
-              <button type="button" onClick={() => setView("rfid")}>
+              <button type="button" disabled={!features.rfid} onClick={() => setView("rfid")}>
                 <b>RFID</b>
-                <small>Activate, scan and issue</small>
+                <small>{features.rfid ? "Activate, scan and issue" : "Not enabled for this business"}</small>
               </button>
             </div>
           )}
@@ -289,7 +292,7 @@ function ConnectIsland({
                   placeholder="0"
                 />
               </label>
-              <button disabled={busy || !customerId} type="submit">
+              <button disabled={busy || !customerId || !features.points} type="submit">
                 {busy ? <InlineLoading label="Issuing points" /> : "Issue points"}
               </button>
             </form>
@@ -322,7 +325,7 @@ function ConnectIsland({
                   placeholder="Purchase or visit"
                 />
               </label>
-              <button disabled={busy} type="submit">
+              <button disabled={busy || !features.nfc} type="submit">
                 {busy ? <InlineLoading label="Preparing points" /> : "Issue for 5 minutes"}
               </button>
             </form>
@@ -335,7 +338,7 @@ function ConnectIsland({
                 Activate a card, scan a connected card, and issue points using
                 your keyboard-compatible RFID reader.
               </p>
-              <button type="button" onClick={onOpenRfid}>
+              <button type="button" disabled={!features.rfid} onClick={onOpenRfid}>
                 Open RFID tools
               </button>
             </div>
@@ -355,6 +358,7 @@ export default function ConnectPlus({
   businessName,
   customers,
   desktopMode = false,
+  features,
   onClose,
   onAddCustomer,
   onIssueManual,
@@ -364,6 +368,7 @@ export default function ConnectPlus({
   businessName: string
   customers: ConnectCustomer[]
   desktopMode?: boolean
+  features: PointFeatures
   onClose: () => void
   onAddCustomer: (name: string, phone: string) => Promise<void>
   onIssueManual: (customerId: number, points: number) => Promise<void>
@@ -393,6 +398,7 @@ export default function ConnectPlus({
           businessName={businessName}
           customers={customers}
           desktopMode
+          features={features}
           onAddCustomer={onAddCustomer}
           onIssueManual={onIssueManual}
           onIssueNfc={onIssueNfc}
@@ -571,6 +577,7 @@ export default function ConnectPlus({
               businessName={businessName}
               customers={customers}
               desktopMode={false}
+              features={features}
               onAddCustomer={onAddCustomer}
               onIssueManual={onIssueManual}
               onIssueNfc={onIssueNfc}

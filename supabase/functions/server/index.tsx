@@ -3,11 +3,12 @@ import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
-import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions, freeDodoProduct } from "./dodo.ts"
+import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
 import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
-import { catalogPlan, matchesCatalogPrice } from "./subscription_catalog.ts"
+import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
+import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -121,14 +122,11 @@ const validUuid = (value: unknown) =>
 const subscriptionForBusiness = async (businessId: number) => {
   const { data, error } = await adminClient()
     .from("business_subscriptions")
-    .select("*,subscription_tiers(name,entitlements)")
+    .select("*,subscription_tiers(*)")
     .eq("business_id", businessId)
     .maybeSingle()
   if (error) {
-    if (
-      error.message?.includes("business_subscriptions") ||
-      error.code === "42P01"
-    )
+    if (error.code === "42P01" || error.code === "PGRST205")
       return null
     throw error
   }
@@ -137,9 +135,13 @@ const subscriptionForBusiness = async (businessId: number) => {
 const effectiveSubscriptionAccess = async (
   businessId: number,
   capability?: SubscriptionCapability,
+  knownStatus?: Awaited<ReturnType<typeof businessStatus>>,
 ) => {
   const subscription = await subscriptionForBusiness(businessId)
-  return resolveSubscriptionAccess(subscription, capability)
+  const manual = !subscription?.payment_required || (subscription.signup_method === "admin_converted" && !subscription.tier_id)
+    ? knownStatus ?? await businessStatus(businessId)
+    : undefined
+  return resolveSubscriptionAccess(subscription, capability, Date.now(), manual)
 }
 const subscriptionResponse = (access: any) => {
   const subscription = access?.subscription
@@ -152,6 +154,7 @@ const subscriptionResponse = (access: any) => {
     status: subscription?.status ?? "exempt",
     tierName: subscription?.subscription_tiers?.name ?? "",
     entitlements: access?.entitlements ?? allSubscriptionCapabilities,
+    monthlySupportLimit: access?.monthlySupportLimit ?? 0,
     interval: subscription?.interval ?? null,
     currentPeriodEnd: subscription?.current_period_end ?? null,
     graceEndsAt: subscription?.grace_ends_at ?? null,
@@ -224,13 +227,13 @@ const businessStatus = async (businessId: number) =>
     accountsEnabled: true,
   }
 
-const activeBusiness = async (businessId: number) => {
-  const [business, status, subscriptionAccess] = await Promise.all([
+const activeBusiness = async (businessId: number, capability?: SubscriptionCapability) => {
+  const [business, status] = await Promise.all([
     kv.get(`business:${businessId}`),
     businessStatus(businessId),
-    effectiveSubscriptionAccess(businessId),
   ])
-  return business && !status.paused && subscriptionAccess.active
+  const subscriptionAccess = business && !status.paused ? await effectiveSubscriptionAccess(businessId, capability, status) : null
+  return subscriptionAccess?.active
     ? business
     : null
 }
@@ -238,10 +241,8 @@ const activeBusiness = async (businessId: number) => {
 const partitionBusinessAccess = async (businesses: any[]) => {
   const checked = await Promise.all(
     businesses.map(async (business: any) => {
-      const [status, subscriptionAccess] = await Promise.all([
-        businessStatus(Number(business.id)),
-        effectiveSubscriptionAccess(Number(business.id)),
-      ])
+      const status = await businessStatus(Number(business.id))
+      const subscriptionAccess = await effectiveSubscriptionAccess(Number(business.id), undefined, status)
       return {
         business,
         status,
@@ -256,8 +257,8 @@ const partitionBusinessAccess = async (businesses: any[]) => {
       .filter((item) => !item.paused && !item.restricted)
       .map((item) => ({
         ...item.business,
-        billingEnabled: item.status.billingEnabled !== false,
-        accountsEnabled: item.status.accountsEnabled !== false,
+        billingEnabled: item.subscriptionAccess.entitlements.includes("billing"),
+        accountsEnabled: item.subscriptionAccess.entitlements.includes("accounts"),
         subscription: subscriptionResponse(item.subscriptionAccess),
       })),
     paused: checked.filter((item) => item.paused).map((item) => item.business),
@@ -265,8 +266,8 @@ const partitionBusinessAccess = async (businesses: any[]) => {
       .filter((item) => item.restricted)
       .map((item) => ({
         ...item.business,
-        billingEnabled: item.status.billingEnabled !== false,
-        accountsEnabled: item.status.accountsEnabled !== false,
+        billingEnabled: item.subscriptionAccess.entitlements.includes("billing"),
+        accountsEnabled: item.subscriptionAccess.entitlements.includes("accounts"),
         subscription: subscriptionResponse(item.subscriptionAccess),
       })),
   }
@@ -596,19 +597,9 @@ const ownedBusiness = async (
 ) => {
   const business = await kv.get(`business:${businessId}`)
   if (business?._ownerId !== userId) return null
-  const [status, subscriptionAccess] = await Promise.all([
-    businessStatus(businessId),
-    effectiveSubscriptionAccess(businessId, capability),
-  ])
-  if (status.paused || !subscriptionAccess.active) return null
-  const managedBySubscription = Boolean(
-    subscriptionAccess.subscription?.payment_required,
-  )
-  if (!managedBySubscription) {
-    if (capability === "billing" && status.billingEnabled === false) return null
-    if (capability === "accounts" && status.accountsEnabled === false) return null
-  }
-  return business
+  const status = await businessStatus(businessId)
+  if (status.paused) return null
+  return (await effectiveSubscriptionAccess(businessId, capability, status)).active ? business : null
 }
 
 const validNfcToken = (token: string) => /^[A-Za-z0-9_-]{43}$/.test(token)
@@ -1052,7 +1043,9 @@ registerWorkerRoutes(app, prefix, {
   adminClient, authenticatedUser, ownedBusiness, kv, requestIdentifier, hashText, randomToken, cleanText, normalizePhone,
 })
 registerStorefrontRoutes(app, prefix, {
-  adminClient, authenticatedUser, ownedBusiness, activeBusiness, checkRateLimit,
+  adminClient, authenticatedUser,
+  ownedBusiness: (id, user) => ownedBusiness(id, user, "website"),
+  activeBusiness, checkRateLimit,
 })
 
 app.get(`${prefix}/health`, (c) => c.json({ status: "ok" }))
@@ -1164,24 +1157,21 @@ const tierResponse = (tier: any, prices: any[] = []) => ({
   entitlements: safeEntitlements(tier.entitlements),
   annualBillingMonths: Number(tier.annual_billing_months ?? 12),
   prices: prices
-    .filter((price: any) => price.tier_id === tier.id &&
-      matchesCatalogPrice(tier.slug, price.interval, price.currency, price.amount_paise))
     .map((price: any) => ({
       id: price.id,
       interval: price.interval,
       amountPaise: Number(price.amount_paise),
-      currency: price.currency ?? "USD",
+      currency: price.currency,
       taxInclusive: Boolean(price.tax_inclusive),
     })),
 })
 
 const loadPublishedTiers = async () => {
-  if (!checkoutEnabled()) return []
+  const enabled = checkoutEnabled()
   const [tierResult, priceResult, mappingResult] = await Promise.all([
     adminClient()
       .from("subscription_tiers")
       .select("*")
-      .eq("published", true)
       .is("archived_at", null)
       .order("sort_order")
       .order("created_at"),
@@ -1189,7 +1179,7 @@ const loadPublishedTiers = async () => {
       .from("subscription_tier_prices")
       .select("*")
       .is("retired_at", null),
-    adminClient().from("dodo_subscription_products").select("tier_price_id").eq("mode", dodoMode()),
+    enabled ? adminClient().from("dodo_subscription_products").select("tier_price_id").eq("mode", dodoMode()) : { data: [] },
   ])
   if (tierResult.error) {
     if (
@@ -1200,25 +1190,37 @@ const loadPublishedTiers = async () => {
     throw tierResult.error
   }
   if (priceResult.error) throw priceResult.error
-  if (mappingResult.error) return []
   const mapped = new Set((mappingResult.data ?? []).map((row: any) => row.tier_price_id))
   const prices = (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))
-  return (tierResult.data ?? []).filter((tier: any) => catalogPlan(tier.slug))
-    .map((tier: any) => tierResponse({ ...tier, ...catalogPlan(tier.slug),
-      annual_billing_months: 10 }, prices))
-    .filter((tier: any) => tier.prices.length > 0)
+  return (tierResult.data ?? []).flatMap((tier: any) => {
+    const plan = readPlanSettings(tier)
+    if (!plan) return []
+    const linked = tier.published ? prices.filter((price: any) => price.tier_id === tier.id &&
+      matchesCatalogPrice(plan, price.interval, price.currency, price.amount_paise)) : []
+    return [{ tier: tierResponse(tier, linked), plan: { ...plan, available: linked.map((price: any) => price.interval as BillingInterval) } }]
+  })
 }
 
-app.get(`${prefix}/subscription/tiers`, async (c) =>
-  c.json({ tiers: await loadPublishedTiers(), freeAvailable: checkoutEnabled() && Boolean(freeDodoProduct()) }),
-)
+app.get(`${prefix}/subscription/tiers`, async (c) => {
+  const catalog = await loadPublishedTiers()
+  return c.json({ plans: catalog.map(({ plan }) => plan),
+    tiers: catalog.map(({ tier }) => tier).filter((tier) => tier.prices.length > 0) })
+})
+
+registerPlanAdminRoutes(app, prefix, {
+  adminClient, authenticatedAdmin, authenticatedUser, checkRateLimit, cleanText, kv,
+  effectiveSubscriptionAccess, subscriptionResponse, businessStatus, validUuid,
+})
 
 app.get(`${prefix}/admin/businesses`, async (c) => {
   const session = await authenticatedAdmin(c)
   if (!session) return c.json({ error: "Admin session expired." }, 401)
   if (!(await checkRateLimit("admin-api", session.tokenHash, 120, 60 * 1000)))
     return c.json({ error: "Too many admin requests. Try again shortly." }, 429)
-  const storedBusinesses = await kv.getByPrefix("business:")
+  const [storedBusinesses, supportCounts] = await Promise.all([
+    kv.getByPrefix("business:"), adminClient().rpc("perklyn_open_support_counts"),
+  ])
+  const openRequests = new Map<number, number>((supportCounts.data ?? []).map((item: any) => [Number(item.business_id), Number(item.open_count)]))
   const uniqueBusinesses = Array.from(
     new Map(
       storedBusinesses
@@ -1228,13 +1230,13 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
   )
   const businesses = await Promise.all(
     uniqueBusinesses.map(async (business: any) => {
-      const [status, owner, subscriptionAccess] = await Promise.all([
+      const [status, owner] = await Promise.all([
         businessStatus(Number(business.id)),
         business._ownerId
           ? kv.get(`profile:${business._ownerId}`)
           : Promise.resolve(null),
-        effectiveSubscriptionAccess(Number(business.id)),
       ])
+      const subscriptionAccess = await effectiveSubscriptionAccess(Number(business.id), undefined, status)
       return {
         id: Number(business.id),
         name: String(business.name ?? "Unnamed business"),
@@ -1242,10 +1244,11 @@ app.get(`${prefix}/admin/businesses`, async (c) => {
         ownerName: String(owner?.name ?? ""),
         ownerPhone: String(owner?.phone ?? ""),
         paused: Boolean(status.paused),
-        billingEnabled: status.billingEnabled !== false,
-        accountsEnabled: status.accountsEnabled !== false,
+        billingEnabled: subscriptionAccess.entitlements.includes("billing"),
+        accountsEnabled: subscriptionAccess.entitlements.includes("accounts"),
         pausedAt: status.pausedAt ?? null,
         updatedAt: status.updatedAt ?? null,
+        openSupportRequests: supportCounts.error ? null : openRequests.get(Number(business.id)) ?? 0,
         subscription: subscriptionResponse(subscriptionAccess),
       }
     }),
@@ -1513,8 +1516,9 @@ const loadTierPrice = async (priceId: string) => {
     .eq("id", priceId)
     .is("retired_at", null)
     .single()
-  if (error || !data?.subscription_tiers?.published || data.subscription_tiers.archived_at ||
-    !matchesCatalogPrice(data.subscription_tiers.slug, data.interval, data.currency, data.amount_paise))
+  const plan = readPlanSettings(data?.subscription_tiers)
+  if (error || !plan || !data?.subscription_tiers?.published || data.subscription_tiers.archived_at ||
+    !matchesCatalogPrice(plan, data.interval, data.currency, data.amount_paise))
     throw new Error("The selected subscription price is no longer available.")
   return data
 }
@@ -1542,17 +1546,10 @@ app.get(`${prefix}/subscription/me`, async (c) => {
       return c.json({ error: "Business was not found." }, 404)
   }
   let subscription = await ownerSubscription(user.id, businessId)
-  if (!subscription)
-    return c.json({
-      subscription: {
-        required: false,
-        effectiveAccess: true,
-        exempt: true,
-        signupMethod: "grandfathered",
-        status: "exempt",
-        entitlements: allSubscriptionCapabilities,
-      },
-    })
+  if (!subscription) {
+    const access = businessId ? await effectiveSubscriptionAccess(businessId) : resolveSubscriptionAccess(null)
+    return c.json({ subscription: subscriptionResponse(access) })
+  }
   if (businessId && subscription.dodo_subscription_id && subscription.dodo_mode === dodoMode() &&
     (Date.parse(subscription.current_period_end ?? "") <= Date.now() ||
       ["past_due", "halted"].includes(subscription.status)) &&
@@ -1587,7 +1584,7 @@ app.get(`${prefix}/subscription/me`, async (c) => {
       amountPaise: Number(
         subscription.subscription_tier_prices?.amount_paise ?? 0,
       ),
-      currency: subscription.subscription_tier_prices?.currency ?? "USD",
+      currency: subscription.subscription_tier_prices?.currency ?? "INR",
       description: subscription.subscription_tiers?.description ?? "",
     },
   })
@@ -2233,6 +2230,15 @@ app.put(`${prefix}/state`, async (c) => {
   }
   const profile = await kv.get(`profile:${user.id}`)
   if (profile?.role === "business" && Array.isArray(state.businesses)) {
+    const normalized = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(normalized)
+      if (value && typeof value === "object") return Object.fromEntries(
+        Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+          .map(([key, entry]) => [key, normalized(entry)]),
+      )
+      return value
+    }
+    const different = (left: unknown, right: unknown) => JSON.stringify(normalized(left)) !== JSON.stringify(normalized(right))
     if (state.businesses.length < 1 || state.businesses.length > 10)
       return c.json(
         { error: "A business account must contain 1 to 10 businesses." },
@@ -2248,6 +2254,12 @@ app.put(`${prefix}/state`, async (c) => {
           { error: "A business ID is already owned by another account." },
           403,
         )
+      if (existing) {
+        const { entitlements } = await effectiveSubscriptionAccess(businessId)
+        if ((!entitlements.includes("rewards") && different(existing.rewards ?? [], business.rewards ?? [])) ||
+            (!entitlements.includes("card") && ["name", "color", "logo"].some((key) => different(existing[key] ?? "", business[key] ?? ""))))
+          return c.json({ error: "The current subscription does not include editing these loyalty settings." }, 403)
+      }
     }
     const access = await partitionBusinessAccess(state.businesses)
     if (access.paused.length > 0)
@@ -2479,7 +2491,7 @@ app.post(`${prefix}/adjust-points`, async (c) => {
   const business = await ownedBusiness(
     numericBusinessId,
     businessOwnerId,
-    "loyalty",
+    "points",
   )
   if (!business) return c.json({ error: "You do not own this business." }, 403)
   const membershipKey = `pending:${normalizedPhone}:${numericBusinessId}`
@@ -5489,7 +5501,10 @@ app.post(`${prefix}/nfc/claim-preview`, async (c) => {
       status: "invalid_card",
       serverNow: new Date().toISOString(),
     })
-  const business = await activeBusiness(Number(card.businessId))
+  const business = await activeBusiness(Number(card.businessId), "nfc")
+  if (!business || business._ownerId !== card.ownerId) return c.json({
+    status: "invalid_card", serverNow: new Date().toISOString(),
+  })
   const issue = await currentNfcIssue(card)
   const status = !issue
     ? "no_active_issue"
@@ -5535,7 +5550,7 @@ app.post(`${prefix}/nfc/claim`, async (c) => {
   const active = card ? await kv.get(`nfc-active:${card.id}`) : null
   if (!card || card.status !== "active" || !active?.currentIssueKey)
     return c.json({ error: "No points are ready on this card." }, 409)
-  const business = await activeBusiness(Number(card.businessId))
+  const business = await activeBusiness(Number(card.businessId), "nfc")
   if (!business || business._ownerId !== card.ownerId)
     return c.json({ error: "This NFC card is no longer connected." }, 409)
   const membershipKey = `pending:${normalizePhone(profile.phone)}:${card.businessId}`

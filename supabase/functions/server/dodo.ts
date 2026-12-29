@@ -70,14 +70,14 @@ export const verifyDodoWebhook = (body: string, headers: Headers, secret: string
   return { id, event }
 }
 
-export const validateDodoProduct = (product: any, id: string, interval: string, cents: number) => {
+export const validateDodoProduct = (product: any, id: string, interval: string, cents: number, currency = "USD") => {
   const price = product?.price
   if (product?.product_id !== id || !product.is_recurring || product.archived || product.archived_at ||
-    price?.type !== "recurring_price" || price.currency !== "USD" || price.price !== cents ||
+    price?.type !== "recurring_price" || price.currency !== currency || price.price !== cents ||
     Number(price.trial_period_days ?? 0) !== 0 || Number(price.discount_bps ?? price.discount ?? 0) !== 0 ||
     price.payment_frequency_count !== 1 ||
     String(price.payment_frequency_interval).toLowerCase() !== (interval === "monthly" ? "month" : "year"))
-    throw new Error(`The ${interval} Dodo product must match the USD price and billing interval, with no trial or discount.`)
+    throw new Error(`The ${interval} Dodo product must match the ${currency} price and billing interval, with no trial or discount.`)
   return Boolean(price.tax_inclusive)
 }
 
@@ -102,20 +102,20 @@ export const dodoSnapshot = (subscription: any, event?: any) => {
   }
 }
 
-export const isInitialDodoPayment = (attempt: any, payment: any, subscription: any, cents: number) =>
+export const isInitialDodoPayment = (attempt: any, payment: any, subscription: any, cents: number, currency = "USD") =>
   typeof attempt.session_id === "string" && payment.checkout_session_id === attempt.session_id &&
   payment.metadata?.perklyn_attempt_id === attempt.id &&
-  payment.status === "succeeded" && payment.currency === "USD" && payment.total_amount >= cents &&
+  payment.status === "succeeded" && payment.currency === currency && payment.total_amount >= cents &&
   (payment.charge_type == null || payment.charge_type === "new") &&
   (payment.subscription_id === subscription.subscription_id ||
     (payment.subscription_ids?.length === 1 && payment.subscription_ids[0] === subscription.subscription_id)) &&
   payment.customer?.customer_id === subscription.customer?.customer_id &&
   Boolean(subscription.customer?.customer_id) && subscription.product_id === attempt.product_id &&
-  subscription.recurring_pre_tax_amount === cents && subscription.currency === "USD" &&
+  subscription.recurring_pre_tax_amount === cents && subscription.currency === currency &&
   subscription.status === "active" && Date.parse(subscription.next_billing_date) > Date.now()
 
-export const paidDodoPeriod = (payment: any, subscriptionId: string, periodEnd: string) =>
-  payment?.status === "succeeded" && payment.currency === "USD" &&
+export const paidDodoPeriod = (payment: any, subscriptionId: string, periodEnd: string, currency = "USD") =>
+  payment?.status === "succeeded" && payment.currency === currency &&
   payment.is_update_payment_method !== true && Number(payment.total_amount) > 0 &&
   (payment.service_periods ?? []).some((period: any) => period.subscription_id === subscriptionId &&
     Date.parse(period.ends_at) >= Date.parse(periodEnd))
@@ -147,7 +147,7 @@ export const dodoSubscriptions = (db: () => any) => {
     checked<any>(await db().from("dodo_checkout_attempts").select("*").eq("mode", dodoMode()).eq(column, id).maybeSingle())
 
   const start = async (input: {
-    priceId: string | null; interval?: string; cents: number; target: string;
+    priceId: string | null; interval?: string; cents: number; currency: string; target: string;
     signupId?: string; subscriptionId?: string; name: string; email: string
   }) => {
     if (!checkoutEnabled()) throw new Error("Paid checkout is not available right now.")
@@ -175,7 +175,7 @@ export const dodoSubscriptions = (db: () => any) => {
         product.price?.type !== "one_time_price" || product.price?.currency !== "USD" || product.price?.price !== 0 ||
         product.price?.pay_what_you_want)
         throw new Error("The free signup product must be a one-time $0 USD product.")
-    } else validateDodoProduct(product, productId, input.interval!, input.cents)
+    } else validateDodoProduct(product, productId, input.interval!, input.cents, input.currency)
     const attempt: any = checked(await db().from("dodo_checkout_attempts").insert({
       mode: dodoMode(), target_key: input.target, tier_price_id: input.priceId, product_id: productId,
       signup_id: input.signupId ?? null, business_subscription_id: input.subscriptionId ?? null,
@@ -188,7 +188,7 @@ export const dodoSubscriptions = (db: () => any) => {
         metadata: { perklyn_attempt_id: attempt.id },
         return_url: returnUrl, cancel_url: returnUrl,
         feature_flags: { allow_discount_code: false, allow_currency_selection: false },
-        ...(!free ? { subscription_data: { trial_period_days: 0 } } : {}),
+        ...(!free ? { billing_currency: input.currency, subscription_data: { trial_period_days: 0 } } : {}),
       })
       const checkoutUrl = providerUrl(session.checkout_url)
       if (!session.session_id) throw new Error("Dodo checkout did not return a session.")
@@ -211,9 +211,14 @@ export const dodoSubscriptions = (db: () => any) => {
         .eq("dodo_mode", dodoMode()).eq("dodo_subscription_id", id).maybeSingle())
       if (!snapshot.p_end) throw new Error("Dodo did not return a valid paid-through date.")
       if (current && (!current.current_period_end || Date.parse(snapshot.p_end) > Date.parse(current.current_period_end))) {
+        const mapping: any = checked(await db().from("dodo_subscription_products")
+          .select("subscription_tier_prices!inner(currency)").eq("mode", dodoMode())
+          .eq("product_id", subscription.product_id).single())
+        const currency = mapping.subscription_tier_prices.currency
+        if (subscription.currency !== currency) throw new Error("Dodo renewal currency does not match the subscription price.")
         const query = new URLSearchParams({ subscription_id: id, status: "succeeded", page_size: "20" })
         const payments = await dodoRequest(`/payments?${query}`)
-        if (!(payments.items ?? []).some((payment: any) => paidDodoPeriod(payment, id, snapshot.p_end!))) {
+        if (!(payments.items ?? []).some((payment: any) => paidDodoPeriod(payment, id, snapshot.p_end!, currency))) {
           throw new Error("Dodo has not confirmed payment for the next service period.")
         }
       }
@@ -256,8 +261,8 @@ export const dodoSubscriptions = (db: () => any) => {
     if (subscription.subscription_id !== id) throw new Error("Subscription ID mismatch.")
     if (attempt.status === "pending") {
       const price: any = checked(await db().from("subscription_tier_prices")
-        .select("amount_paise").eq("id", attempt.tier_price_id).single())
-      if (!isInitialDodoPayment(attempt, payment, subscription, Number(price.amount_paise))) return "pending"
+        .select("amount_paise,currency").eq("id", attempt.tier_price_id).single())
+      if (!isInitialDodoPayment(attempt, payment, subscription, Number(price.amount_paise), price.currency)) return "pending"
     }
     await apply(subscription, checkedAt, eventId, event, attempt, payment.payment_id)
     return attempt.signup_id ? "paid" : "consumed"

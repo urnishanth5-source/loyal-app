@@ -1,0 +1,2 @@
+[functions.make-server-3a123995]
+entrypoint = "./functions/server/index.tsx"

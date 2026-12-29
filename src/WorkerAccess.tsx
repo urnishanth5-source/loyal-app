@@ -10,7 +10,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 export type WorkerLoginDetails = { businessId: string; username: string; password: string; displayName: string }
 export type WorkerSession = {
   business: { id: number; name: string }
-  capabilities: ("billing" | "loyalty" | "rfid" | "nfc")[]
+  capabilities: ("billing" | "loyalty" | "rfid" | "nfc" | "points")[]
   displayName: string
   username: string
   expiresAt: string

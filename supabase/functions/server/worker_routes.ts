@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 
-type Capability = "billing" | "loyalty" | "rfid" | "nfc"
+type Capability = "billing" | "loyalty" | "rfid" | "nfc" | "points"
 type Session = {
   id: string; business_id: number; owner_id: string; revision: string
   username: string; display_name: string; expires_at: string
@@ -24,7 +24,7 @@ const rules = [
   rule("POST", /^\/billing\/invoices\/[^/]+\/credit-notes$/, "billing", "invoice.return"),
   rule("GET", /^\/worker\/customers$/, "loyalty", "customer.lookup", true),
   rule("POST", /^\/business\/customers$/, "loyalty", "customer.add"),
-  rule("POST", /^\/adjust-points$/, "loyalty", "loyalty.points.add"),
+  rule("POST", /^\/adjust-points$/, "points", "loyalty.points.add"),
   rule("GET", /^\/business\/\d+\/reward-deliveries$/, "loyalty", "delivery.list"),
   rule("POST", /^\/business\/\d+\/reward-deliveries\/viewed$/, "loyalty", "delivery.view"),
   rule("POST", /^\/business\/\d+\/reward-deliveries\/[^/]+\/resolve$/, "loyalty", "delivery.send"),
@@ -110,7 +110,7 @@ export function registerWorkerRoutes(app: any, prefix: string, deps: WorkerDepen
   const bootstrap = async (c: any, session: Session) => {
     const business = await ownedBusiness(session.business_id, session.owner_id)
     if (!business) return c.json({ code: "WORKER_BUSINESS_UNAVAILABLE", error: "This business is not available for worker sign-in." }, 403)
-    const capabilities = (await Promise.all((["billing", "loyalty", "rfid", "nfc"] as const).map(async (key) =>
+    const capabilities = (await Promise.all((["billing", "loyalty", "rfid", "nfc", "points"] as const).map(async (key) =>
       await ownedBusiness(session.business_id, session.owner_id, key) ? key : null))).filter(Boolean)
     const { count } = capabilities.includes("loyalty")
       ? await db().from("reward_delivery_requests").select("id", { count: "exact", head: true })

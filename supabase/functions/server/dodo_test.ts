@@ -1,7 +1,7 @@
 import { dodoSnapshot, isFreeDodoPayment, isInitialDodoPayment, paidDodoPeriod, providerUrl, validateDodoProduct, verifyDodoWebhook } from "./dodo.ts"
 import { Hono } from "npm:hono@4.13.14"
 import { registerDodoRoutes } from "./dodo_routes.ts"
-import { matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
+import { matchesCatalogPrice, readPlanSettings, subscriptionCatalog } from "./subscription_catalog.ts"
 
 const assert = (value: unknown, message = "Expected truthy value") => {
   if (!value) throw new Error(message)
@@ -17,26 +17,30 @@ Deno.test("Dodo checkout links allow only provider HTTPS", () => {
   rejects(() => providerUrl("http://checkout.dodopayments.com/s"))
 })
 
-Deno.test("Dodo products must map to the exact USD amount and cadence", () => {
+Deno.test("Dodo products must map to the exact configured INR amount and cadence", () => {
   const product = { product_id: "pdt_1", is_recurring: true, price: {
-    type: "recurring_price", currency: "USD", price: 1000, payment_frequency_count: 1,
+    type: "recurring_price", currency: "INR", price: 29900, payment_frequency_count: 1,
     payment_frequency_interval: "Month", trial_period_days: 0, tax_inclusive: true,
   } }
-  assert(validateDodoProduct(product, "pdt_1", "monthly", 1000))
-  rejects(() => validateDodoProduct(product, "pdt_1", "annual", 1000))
-  rejects(() => validateDodoProduct(product, "pdt_1", "monthly", 999))
-  rejects(() => validateDodoProduct({ ...product, price: { ...product.price, trial_period_days: 7 } }, "pdt_1", "monthly", 1000))
+  assert(validateDodoProduct(product, "pdt_1", "monthly", 29900, "INR"))
+  rejects(() => validateDodoProduct(product, "pdt_1", "annual", 29900, "INR"))
+  rejects(() => validateDodoProduct(product, "pdt_1", "monthly", 29901, "INR"))
+  rejects(() => validateDodoProduct({ ...product, price: { ...product.price, currency: "USD" } }, "pdt_1", "monthly", 29900, "INR"))
+  rejects(() => validateDodoProduct({ ...product, price: { ...product.price, trial_period_days: 7 } }, "pdt_1", "monthly", 29900, "INR"))
 })
 
-Deno.test("Only the fixed public prices are accepted for new checkout", () => {
+Deno.test("New checkout uses the saved INR price, not a legacy or stale price", () => {
   for (const plan of subscriptionCatalog) {
-    assert(matchesCatalogPrice(plan.slug, "monthly", "USD", plan.monthly))
-    assert(matchesCatalogPrice(plan.slug, "annual", "USD", plan.annual))
-    assert(!matchesCatalogPrice(plan.slug, "annual", "USD", plan.monthly))
+    assert(matchesCatalogPrice(plan, "monthly", "INR", plan.monthly))
+    assert(matchesCatalogPrice(plan, "annual", "INR", plan.annual))
+    assert(!matchesCatalogPrice(plan, "annual", "INR", plan.monthly))
+    assert(!matchesCatalogPrice(plan, "monthly", "USD", plan.monthly))
   }
-  assert(!matchesCatalogPrice("pro", "monthly", "INR", 2500))
-  assert(!matchesCatalogPrice("pro", "monthly", "USD", 2500))
-  assert(!matchesCatalogPrice("custom", "monthly", "USD", 1000))
+  const saved = readPlanSettings({ slug: "starter", name: "Base", description: "", draft_monthly_paise: 32500,
+    draft_annual_paise: 269900, monthly_support_limit: 3, entitlements: ["loyalty", "rfid"] })
+  assert(saved && matchesCatalogPrice(saved, "monthly", "INR", 32500))
+  assert(saved && !matchesCatalogPrice(saved, "monthly", "INR", 29900))
+  assert(saved?.supportLimit === 3 && saved.entitlements.join(",") === "rfid")
 })
 
 Deno.test("Dodo initial access requires the paid checkout, intended product and active subscription", () => {
@@ -46,6 +50,8 @@ Deno.test("Dodo initial access requires the paid checkout, intended product and 
   const subscription = { subscription_id: "sub_1", product_id: "pdt_1", recurring_pre_tax_amount: 1000, currency: "USD",
     customer: { customer_id: "cus_1" }, status: "active", next_billing_date: new Date(Date.now() + 86400_000).toISOString() }
   assert(isInitialDodoPayment(attempt, payment, subscription, 1000))
+  assert(!isInitialDodoPayment(attempt, payment, subscription, 1000, "INR"))
+  assert(isInitialDodoPayment(attempt, { ...payment, currency: "INR" }, { ...subscription, currency: "INR" }, 1000, "INR"))
   assert(!isInitialDodoPayment(attempt, { ...payment, status: "processing" }, subscription, 1000))
   assert(!isInitialDodoPayment(attempt, { ...payment, checkout_session_id: "cks_other" }, subscription, 1000))
   assert(!isInitialDodoPayment(attempt, payment, { ...subscription, product_id: "pdt_other" }, 1000))
@@ -69,6 +75,8 @@ Deno.test("Renewals only extend paid service and cancellation retains the period
   const payment = { status: "succeeded", currency: "USD", total_amount: 1000, service_periods: [] }
   assert(!paidDodoPeriod(payment, "sub_1", end))
   assert(paidDodoPeriod({ ...payment, service_periods: [{ subscription_id: "sub_1", ends_at: end }] }, "sub_1", end))
+  assert(paidDodoPeriod({ ...payment, currency: "INR", service_periods: [{ subscription_id: "sub_1", ends_at: end }] }, "sub_1", end, "INR"))
+  assert(!paidDodoPeriod({ ...payment, service_periods: [{ subscription_id: "sub_1", ends_at: end }] }, "sub_1", end, "INR"))
   const cancelled = dodoSnapshot({ status: "active", cancel_at_next_billing_date: true, next_billing_date: end })
   assert(cancelled.p_status === "cancel_at_period_end" && Date.parse(cancelled.p_end!) === Date.parse(end))
   assert(dodoSnapshot({ status: "on_hold" }).p_status === "halted")

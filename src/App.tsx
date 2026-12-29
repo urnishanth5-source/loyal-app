@@ -19,7 +19,8 @@ import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } f
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
 import { deliveryStatusLabel, RewardDeliveryForm, RewardDeliveryInbox, type DeliveryReceipt, type DeliverySummary } from "./RewardDelivery"
 import AccountsWorkspace from "./billing/AccountsWorkspace"
-import { billingIntervals, catalogInterval, catalogPlan, freeSignupPlan, subscriptionCatalog, type BillingInterval } from "../supabase/functions/server/subscription_catalog"
+import { billingIntervals, catalogInterval, catalogPlan, planFeatures, subscriptionCatalog, type BillingInterval, type PlanSettings } from "../supabase/functions/server/subscription_catalog"
+import BusinessSupport from "./BusinessSupport"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -59,7 +60,7 @@ type SubscriptionTier = {
     currency: string
   }[]
 }
-const formatSubscriptionPrice = (minorUnits: number, currency = "USD") =>
+const formatSubscriptionPrice = (minorUnits: number, currency = "INR") =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency,
@@ -67,11 +68,13 @@ const formatSubscriptionPrice = (minorUnits: number, currency = "USD") =>
   }).format(minorUnits / 100)
 const requestedPlan = () => {
   const params = new URLSearchParams(window.location.search)
-  if (params.get("plan") === freeSignupPlan) return { slug: freeSignupPlan, interval: null }
   const plan = catalogPlan(params.get("plan"))
   const interval = params.get("interval")
   return plan && catalogInterval(interval) ? { slug: plan.slug, interval } : null
 }
+const inrTiers = (tiers: SubscriptionTier[]) => tiers
+  .map((tier) => ({ ...tier, prices: tier.prices.filter((price) => price.currency === "INR") }))
+  .filter((tier) => tier.prices.length > 0)
 type DodoCheckout = { attemptId: string; checkoutUrl: string }
 const paidSignupKey = "perklyn-dodo-signup-token"
 const businessCheckoutKey = (id: number) => `perklyn-dodo-business-${id}`
@@ -502,6 +505,16 @@ function Brand({ light = false }: { light?: boolean }) {
 
 function PricingPage() {
   const [interval, setInterval] = useState<BillingInterval>("monthly")
+  const [plans, setPlans] = useState<readonly PlanSettings[]>(subscriptionCatalog)
+  const [loadingPlans, setLoadingPlans] = useState(true)
+  useEffect(() => {
+    const controller = new AbortController()
+    apiRequest<{ plans?: PlanSettings[] }>("/subscription/tiers", { signal: controller.signal })
+      .then(({ plans }) => { if (plans?.length && !controller.signal.aborted) setPlans(plans) })
+      .catch(() => {})
+      .finally(() => { if (!controller.signal.aborted) setLoadingPlans(false) })
+    return () => controller.abort()
+  }, [])
   const focus = "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#7b23c7]"
   return (
     <div className="min-h-screen bg-[#f8f5fc] text-[#2c104f]">
@@ -522,11 +535,10 @@ function PricingPage() {
               </button>
             ))}
           </div>
-          <p className="mt-3 text-sm font-semibold text-[#574363]">Annual billing costs the same as 10 monthly payments.</p>
         </section>
         <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3" aria-label={`${interval} business plans`}>
-          {subscriptionCatalog.map((plan) => {
-            const featured = plan.slug === "pro"
+          {plans.map((plan) => {
+            const featured = plan.slug === "pro" && plan.entitlements.includes("billing")
             return (
               <article key={plan.slug} className={`flex min-w-0 flex-col rounded-3xl border bg-white p-6 sm:p-7 ${featured ? "border-[#924bb9] shadow-[0_12px_36px_#54247a1a]" : "border-[#e6d7ef]"}`}>
                 <div className="flex min-h-8 flex-wrap items-center gap-2">
@@ -536,27 +548,27 @@ function PricingPage() {
                 <p className="mt-2 text-sm leading-relaxed text-[#574363]">{plan.description}</p>
                 <div className="mt-6 flex flex-wrap items-baseline gap-2">
                   <strong className="text-4xl font-extrabold tracking-[-.055em]">{formatSubscriptionPrice(plan[interval])}</strong>
-                  <span className="text-sm font-semibold text-[#574363]">USD / {interval === "monthly" ? "month" : "year"}</span>
+                  <span className="text-sm font-semibold text-[#574363]">INR / {interval === "monthly" ? "month" : "year"}</span>
                 </div>
                 <ul className="mt-5 flex-1 space-y-3 border-t border-[#eee5f3] pt-5">
-                  {plan.features.map((feature) => <li key={feature} className="flex items-start gap-2 text-sm font-medium">
-                    <span className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>{feature}
+                  {plan.entitlements.map((feature) => <li key={feature} className="flex items-start gap-2 text-sm font-medium">
+                    <span aria-hidden="true" className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>{planFeatures[feature]}
                   </li>)}
+                  {plan.supportLimit > 0 && <li className="flex items-start gap-2 text-sm font-medium">
+                    <span aria-hidden="true" className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>
+                    {plan.supportLimit} free support {plan.supportLimit === 1 ? "request" : "requests"} per month
+                  </li>}
                 </ul>
-                <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-[#622392] text-white hover:bg-[#502076]" : "border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8]"} ${focus}`}
+                {plan.available?.includes(interval) ? <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-[#622392] text-white hover:bg-[#502076]" : "border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8]"} ${focus}`}
                   href={`/?plan=${plan.slug}&interval=${interval}`}>Choose {plan.name}</a>
+                  : <p className="mt-6 flex min-h-11 items-center justify-center rounded-xl bg-[#f1e5f8] px-4 text-center text-sm font-semibold text-[#574363]" role="status">
+                    {loadingPlans ? "Checking availability…" : "Online checkout unavailable"}
+                  </p>}
               </article>
             )
           })}
         </div>
-        <article className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[#e6d7ef] bg-white p-6 sm:p-7">
-          <div>
-            <h2 className="text-2xl font-extrabold tracking-tight">Free · $0</h2>
-            <p className="mt-2 text-sm leading-relaxed text-[#574363]">Get all Perklyn features after a one-time $0 Dodo checkout. No recurring charge.</p>
-          </div>
-          <a className={`inline-flex min-h-11 items-center rounded-xl border border-[#cdb1de] px-4 text-sm font-bold text-[#582082] hover:bg-[#f3eaf8] ${focus}`} href="/?plan=free">Start free</a>
-        </article>
-        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in US dollars. Any applicable tax is shown before payment. Paid subscriptions renew automatically until cancelled.</p>
+        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in Indian rupees. Any applicable tax is shown before payment. Subscriptions renew automatically until cancelled.</p>
       </main>
     </div>
   )
@@ -1347,7 +1359,6 @@ function SignIn({
   const [selectedTierPriceId, setSelectedTierPriceId] = useState("")
   const [tiersLoading, setTiersLoading] = useState(false)
   const [paidSignupResumeToken, setPaidSignupResumeToken] = useState("")
-  const [freeAvailable, setFreeAvailable] = useState(false)
   const [accountName, setAccountName] = useState("")
   const [businessName, setBusinessName] = useState("")
   const [phone, setPhone] = useState("+91")
@@ -1362,18 +1373,17 @@ function SignIn({
   useEffect(() => {
     if (role !== "business" || !showSignup) return
     setTiersLoading(true)
-    apiRequest<{ tiers: SubscriptionTier[]; freeAvailable?: boolean }>("/subscription/tiers")
-      .then(({ tiers, freeAvailable }) => {
+    apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers")
+      .then(({ tiers: responseTiers }) => {
+        const tiers = inrTiers(responseTiers)
         setSubscriptionTiers(tiers)
-        setFreeAvailable(Boolean(freeAvailable))
         const requested = requestedPlan()
         const price = requested
           ? tiers.find((tier) => tier.slug === requested.slug)?.prices.find((item) => item.interval === requested.interval)
           : tiers.flatMap((tier) => tier.prices)[0]
-        const selectedFree = freeAvailable && (requested?.slug === freeSignupPlan || (!requested && !price))
-        setSelectedTierPriceId(selectedFree ? freeSignupPlan : price?.id ?? "")
-        setSignupMethod(tiers.length || freeAvailable || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
-        if (requested && !price && !selectedFree) setAuthMessage("The selected plan isn’t available for checkout yet.")
+        setSelectedTierPriceId(price?.id ?? "")
+        setSignupMethod(tiers.length || sessionStorage.getItem(paidSignupKey) ? "subscription" : "code")
+        if (requested && !price) setAuthMessage("The selected plan isn’t available for checkout yet.")
       })
       .catch((error) => {
         if (!sessionStorage.getItem(paidSignupKey)) setSignupMethod("code")
@@ -1484,7 +1494,7 @@ function SignIn({
         const checkout = await apiRequest<DodoCheckout & { token: string }>("/business-signup/preflight", {
           method: "POST",
           body: JSON.stringify({ name: accountName.trim(), businessName: businessName.trim(), phone,
-            email: email.trim(), ...(selectedTierPriceId === freeSignupPlan ? { freeSignup: true } : { tierPriceId: selectedTierPriceId }) }),
+            email: email.trim(), tierPriceId: selectedTierPriceId }),
         })
         sessionStorage.setItem(paidSignupKey, checkout.token)
         window.location.assign(checkout.checkoutUrl)
@@ -2038,7 +2048,7 @@ function SignIn({
                         )}
                       </div>
                     )}
-                    {(freeAvailable || subscriptionTiers.length > 0) && !paidSignupResumeToken && (
+                    {subscriptionTiers.length > 0 && !paidSignupResumeToken && (
                       <div className="subscription-signup-methods">
                         <button
                           type="button"
@@ -2063,23 +2073,15 @@ function SignIn({
                         <InlineLoading label="Loading subscription plans" />
                       </div>
                     )}
-                    {!tiersLoading && !freeAvailable && subscriptionTiers.length === 0 && (
+                    {!tiersLoading && subscriptionTiers.length === 0 && (
                       <div className="subscription-signup-note">
                         Online subscriptions are coming soon. Businesses with a
                         private access code can continue below.
                       </div>
                     )}
                     {signupMethod === "subscription" && !paidSignupResumeToken &&
-                      (freeAvailable || subscriptionTiers.length > 0) && (
+                      subscriptionTiers.length > 0 && (
                         <div className="subscription-tier-options">
-                          {freeAvailable && <button type="button"
-                            aria-pressed={selectedTierPriceId === freeSignupPlan}
-                            className={selectedTierPriceId === freeSignupPlan ? "active" : ""}
-                            onClick={() => setSelectedTierPriceId(freeSignupPlan)}>
-                            <span><span className="subscription-tier-heading"><b>Free</b></span>
-                              <small>Full access after a one-time checkout. No recurring charge.</small></span>
-                            <b>$0</b>
-                          </button>}
                           {subscriptionTiers.flatMap((tier) =>
                             tier.prices.map((price) => (
                               <button
@@ -2497,8 +2499,9 @@ function BusinessSubscriptionDialog({
         apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers"),
       ])
       setSubscription(current.subscription)
-      setTiers(available.tiers)
-      const prices = available.tiers.flatMap((tier) => tier.prices)
+      const tiers = inrTiers(available.tiers)
+      setTiers(tiers)
+      const prices = tiers.flatMap((tier) => tier.prices)
       setSelectedPriceId(
         prices.find((price) => price.id === current.subscription.tierPriceId)?.id ?? prices[0]?.id ?? "",
       )
@@ -2653,7 +2656,7 @@ function BusinessSubscriptionDialog({
           if (event.key === "Escape") onClose()
           if (event.key !== "Tab") return
           const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-            "button:not([disabled]), select:not([disabled]), a[href]",
+            "button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]",
           )).filter((element) => element.getClientRects().length > 0)
           const first = controls[0]
           const last = controls[controls.length - 1]
@@ -2716,7 +2719,10 @@ function BusinessSubscriptionDialog({
             {!pendingCheckout && subscription?.canStartCheckout && !tiers.length && (
               <p className="subscription-dialog-message">Online checkout is unavailable right now. Contact Perklyn support for help.</p>
             )}
-            {!subscription?.exempt && tiers.length > 0 && (
+            {subscription?.hasDodoBilling && subscription.status === "active" && subscription.currency === "USD" && (
+              <p className="subscription-dialog-message">Your current subscription keeps its original rate and currency. Contact support to switch to an INR plan.</p>
+            )}
+            {!subscription?.exempt && tiers.length > 0 && (subscription?.canStartCheckout || subscription?.currency === "INR") && (
               <label className="field-label subscription-plan-select">
                 Choose plan
                 <select
@@ -2764,13 +2770,13 @@ function BusinessSubscriptionDialog({
                 subscription?.status === "active" &&
                 !subscription?.cancelAtPeriodEnd && (
                   <>
-                    <Button
+                    {subscription.currency === "INR" && <Button
                       variant="secondary"
                       disabled={busy || !selectedPriceId || tiers.length === 0 || selectedPriceId === subscription.tierPriceId}
                       onClick={scheduleChange}
                     >
                       Change next renewal
-                    </Button>
+                    </Button>}
                     <button
                       className="subscription-cancel"
                       disabled={busy}
@@ -2782,6 +2788,7 @@ function BusinessSubscriptionDialog({
                 )}
             </div>
             <div className="business-settings-support">
+              <BusinessSupport key={merchant.id} businessId={merchant.id} request={apiRequest} />
               <div>
                 <b>Customer care & appearance</b>
                 <span>Support options for your business account</span>
@@ -5096,9 +5103,9 @@ function BusinessDashboard({
   }).length
   const businessQrCode = `LH-BIZ-${merchant.id}`
   const canUseSubscriptionFeature = (feature: string) =>
-    !merchant.subscription?.required ||
+    !merchant.subscription ||
     (merchant.subscription.effectiveAccess &&
-      (merchant.subscription.entitlements ?? []).includes(feature))
+      (merchant.subscription.entitlements?.includes(feature) ?? !merchant.subscription.required))
   const openSubscribedFeature = (feature: string, open: () => void) => {
     setShowFeatures(false)
     if (!canUseSubscriptionFeature(feature)) {
@@ -5109,10 +5116,6 @@ function BusinessDashboard({
   }
   const openBilling = () => {
     setShowFeatures(false)
-    if (!canUseSubscriptionFeature("billing")) {
-      setShowSettings(true)
-      return
-    }
     if (
       !merchant.subscription?.required &&
       merchant.billingEnabled === false
@@ -5120,19 +5123,23 @@ function BusinessDashboard({
       setFeatureAccessNotice("billing")
       return
     }
+    if (!canUseSubscriptionFeature("billing")) {
+      setShowSettings(true)
+      return
+    }
     setShowBilling(true)
   }
   const openAccounts = () => {
     setShowFeatures(false)
-    if (!canUseSubscriptionFeature("accounts")) {
-      setShowSettings(true)
-      return
-    }
     if (
       !merchant.subscription?.required &&
       merchant.accountsEnabled === false
     ) {
       setFeatureAccessNotice("accounts")
+      return
+    }
+    if (!canUseSubscriptionFeature("accounts")) {
+      setShowSettings(true)
       return
     }
     setShowAccounts(true)
@@ -5575,8 +5582,22 @@ function BusinessDashboard({
 
   const connectPlusMode =
     new URLSearchParams(window.location.search).get("connectPlus") === "1"
+  const connectFeatures = {
+    points: canUseSubscriptionFeature("points"),
+    nfc: canUseSubscriptionFeature("nfc"),
+    rfid: canUseSubscriptionFeature("rfid"),
+  }
 
-  if (connectPlusMode && showNfc) {
+  if (connectPlusMode && !canUseSubscriptionFeature("connect")) {
+    return <main className="grid min-h-screen place-items-center bg-[#faf6fc] p-4 text-[#2c104f]">
+      <div className="grid gap-3">
+        <h1 className="text-xl font-extrabold">Connect+ is not enabled</h1>
+        <p className="text-sm">Contact Perklyn to check access for {merchant.name}.</p>
+        <Button onClick={() => window.perklynDesktop ? window.perklynDesktop.close() : window.location.assign("/")}>Close Connect+</Button>
+      </div>
+    </main>
+  }
+  if (connectPlusMode && showNfc && connectFeatures.nfc) {
     return (
       <NfcManager
         businessId={merchant.id}
@@ -5585,7 +5606,7 @@ function BusinessDashboard({
       />
     )
   }
-  if (connectPlusMode && showRfid) {
+  if (connectPlusMode && showRfid && connectFeatures.rfid) {
     return (
       <RfidWorkspace
         business={merchant}
@@ -5600,6 +5621,7 @@ function BusinessDashboard({
         businessName={merchant.name}
         customers={customers}
         desktopMode
+        features={connectFeatures}
         onClose={() => window.perklynDesktop?.close()}
         onAddCustomer={createCustomer}
         onIssueManual={issueConnectPoints}
@@ -5672,7 +5694,7 @@ function BusinessDashboard({
               <Icon name="card" size={18} />
               Billing / POS
             </Button>
-            <Button variant="secondary" className="website-control-action !basis-auto" onClick={() => setShowWebsite(true)}>
+            <Button variant="secondary" className="website-control-action !basis-auto" onClick={() => openSubscribedFeature("website", () => setShowWebsite(true))}>
               <Icon name="grid" size={18} />
               Website Control
             </Button>
@@ -5726,7 +5748,7 @@ function BusinessDashboard({
                     role="menuitem"
                     className="connect-plus-feature"
                     onClick={() =>
-                      openSubscribedFeature("loyalty", () =>
+                      openSubscribedFeature("connect", () =>
                         setShowConnectPlus(true),
                       )
                     }
@@ -5793,7 +5815,7 @@ function BusinessDashboard({
                     type="button"
                     role="menuitem"
                     onClick={() =>
-                      openSubscribedFeature("loyalty", () =>
+                      openSubscribedFeature("rewards", () =>
                         setShowRewards(true),
                       )
                     }
@@ -5805,7 +5827,7 @@ function BusinessDashboard({
                     type="button"
                     role="menuitem"
                     onClick={() =>
-                      openSubscribedFeature("loyalty", openCardEditor)
+                      openSubscribedFeature("card", openCardEditor)
                     }
                   >
                     <Icon name="card" size={18} />
@@ -5825,7 +5847,7 @@ function BusinessDashboard({
                     type="button"
                     role="menuitem"
                     onClick={() =>
-                      openSubscribedFeature("broadcast", () =>
+                      openSubscribedFeature("beacon", () =>
                         setShowBeaconNotification(true),
                       )
                     }
@@ -6001,8 +6023,8 @@ function BusinessDashboard({
               <strong>{selected.points.toLocaleString()}</strong>
               <small>loyalty points</small>
             </div>
-            <div className="mt-8">
-              <label className="field-label">Adjust points</label>
+            {canUseSubscriptionFeature("points") ? <div className="mt-8">
+              <div className="field-label">Adjust points</div>
               <div className="mt-2 grid grid-cols-3 gap-2">
                 <Button
                   disabled={pointUpdating}
@@ -6037,6 +6059,7 @@ function BusinessDashboard({
                   value={customPoints}
                   onChange={(event) => setCustomPoints(event.target.value)}
                   placeholder="Enter any number of points"
+                  aria-label="Custom point amount"
                 />
                 <Button
                   disabled={pointUpdating}
@@ -6064,7 +6087,7 @@ function BusinessDashboard({
                   {pointMessage}
                 </span>
               )}
-            </div>
+            </div> : <p className="mt-8 text-sm">Manual points adjustments are not included with your current plan.</p>}
             <label className="field-label mt-7">
               Issued reward
               <select
@@ -6200,7 +6223,7 @@ function BusinessDashboard({
         </div>
       )}
 
-      {showCardEditor && (
+      {showCardEditor && canUseSubscriptionFeature("card") && (
         <div
           className="modal-backdrop card-editor-backdrop"
           onMouseDown={() => setShowCardEditor(false)}
@@ -6316,7 +6339,7 @@ function BusinessDashboard({
         </div>
       )}
 
-      {showRewards && (
+      {showRewards && canUseSubscriptionFeature("rewards") && (
         <div
           className="modal-backdrop card-editor-backdrop"
           onMouseDown={() => setShowRewards(false)}
@@ -6584,7 +6607,7 @@ function BusinessDashboard({
           </section>
         </div>
       )}
-      {showBroadcast && (
+      {showBroadcast && canUseSubscriptionFeature("broadcast") && (
         <div
           className="modal-backdrop card-editor-backdrop"
           onMouseDown={() => setShowBroadcast(false)}
@@ -6710,7 +6733,7 @@ function BusinessDashboard({
           </section>
         </div>
       )}
-      {showBeaconNotification && (
+      {showBeaconNotification && canUseSubscriptionFeature("beacon") && (
         <div
           className="modal-backdrop card-editor-backdrop"
           onMouseDown={() => setShowBeaconNotification(false)}
@@ -6779,28 +6802,28 @@ function BusinessDashboard({
           onChanged={syncNfcReporting}
         />
       )}
-      {showNfc && (
+      {showNfc && canUseSubscriptionFeature("nfc") && (
         <NfcManager
           businessId={merchant.id}
           onClose={() => setShowNfc(false)}
           onClaimed={syncNfcReporting}
         />
       )}
-      {showRfid && (
+      {showRfid && canUseSubscriptionFeature("rfid") && (
         <RfidWorkspace
           business={merchant}
           onClose={() => setShowRfid(false)}
           onDataChanged={syncNfcReporting}
         />
       )}
-      {showBilling && (
+      {showBilling && canUseSubscriptionFeature("billing") && (
         <BillingWorkspace
           merchant={merchant}
           onClose={() => setShowBilling(false)}
           onDataChanged={syncNfcReporting}
         />
       )}
-      {showWebsite && (
+      {showWebsite && canUseSubscriptionFeature("website") && (
         <WebsiteControl key={merchant.id} businessId={Number(merchant.id)} onClose={() => {
           setShowWebsite(false)
           window.requestAnimationFrame(() => featureIsland.current?.querySelector<HTMLButtonElement>(".website-control-action")?.focus())
@@ -6816,7 +6839,7 @@ function BusinessDashboard({
         </header>
         <main className="billing-workspace-main"><WorkerAccessSettings key={merchant.id} businessId={merchant.id} /></main>
       </div>}
-      {showAccounts && (
+      {showAccounts && canUseSubscriptionFeature("accounts") && (
         <div className="billing-workspace accounts-portal">
           <header className="billing-workspace-header">
             <button
@@ -6835,10 +6858,11 @@ function BusinessDashboard({
           </main>
         </div>
       )}
-      {showConnectPlus && (
+      {showConnectPlus && canUseSubscriptionFeature("connect") && (
         <ConnectPlus
           businessName={merchant.name}
           customers={customers}
+          features={connectFeatures}
           onClose={() => setShowConnectPlus(false)}
           onAddCustomer={createCustomer}
           onIssueManual={issueConnectPoints}
@@ -7023,7 +7047,7 @@ function BusinessDashboard({
             label: "Website Control",
             description: "Build and publish your public storefront",
             icon: "grid",
-            onClick: () => setShowWebsite(true),
+            onClick: () => openSubscribedFeature("website", () => setShowWebsite(true)),
           },
           {
             label: "Accounts",
@@ -7064,7 +7088,7 @@ function BusinessDashboard({
             description: "Add or edit customer rewards",
             icon: "gift",
             onClick: () =>
-              openSubscribedFeature("loyalty", () => setShowRewards(true)),
+              openSubscribedFeature("rewards", () => setShowRewards(true)),
           },
           {
             label: "Send notification",
@@ -7078,7 +7102,7 @@ function BusinessDashboard({
             description: "Set up proximity notifications for nearby customers",
             icon: "bluetooth",
             onClick: () =>
-              openSubscribedFeature("broadcast", () =>
+              openSubscribedFeature("beacon", () =>
                 setShowBeaconNotification(true),
               ),
           },
@@ -7087,7 +7111,7 @@ function BusinessDashboard({
             description: "Change your card name, color, and logo",
             icon: "card",
             onClick: () =>
-              openSubscribedFeature("loyalty", openCardEditor),
+              openSubscribedFeature("card", openCardEditor),
           },
           {
             label: "Add customer",
@@ -8588,7 +8612,7 @@ function PerklynApp({ onWorkerSession }: { onWorkerSession: (token: string) => v
 
 const staffFeatures = [
   { id: "billing", capability: "billing", title: "Billing & POS", description: "Checkout, invoices, returns, catalog and stock.", icon: "card" },
-  { id: "points", capability: "loyalty", title: "Add points", description: "Find or add a customer and issue loyalty points.", icon: "spark" },
+  { id: "points", capability: "points", title: "Add points", description: "Find or add a customer and issue loyalty points.", icon: "spark" },
   { id: "delivery", capability: "loyalty", title: "Time to Delivery", description: "Review reward deliveries and mark orders sent.", icon: "gift" },
   { id: "rfid", capability: "rfid", title: "Scan RFID card", description: "Use existing cards to add points or redeem rewards.", icon: "nfc" },
   { id: "nfc", capability: "nfc", title: "Issue points by NFC", description: "Start a one-time issue on the connected NFC card.", icon: "nfc" },

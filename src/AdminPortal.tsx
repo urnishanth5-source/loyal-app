@@ -3,6 +3,8 @@ import { projectId, publicAnonKey } from "../utils/supabase/info"
 import { countryCallingCodes } from "./countryCallingCodes"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
+import { planFeatures, type PlanFeature, type PlanSettings } from "../supabase/functions/server/subscription_catalog"
+import BusinessSupport from "./BusinessSupport"
 
 type AdminBusiness = {
   id: number
@@ -14,6 +16,7 @@ type AdminBusiness = {
   billingEnabled: boolean
   accountsEnabled: boolean
   pausedAt?: string | null
+  openSupportRequests?: number | null
   subscription: {
     required: boolean
     effectiveAccess: boolean
@@ -25,6 +28,8 @@ type AdminBusiness = {
     currentPeriodEnd?: string | null
     graceEndsAt?: string | null
     accessOverride?: string
+    entitlements?: string[]
+    monthlySupportLimit?: number
   }
 }
 
@@ -70,7 +75,12 @@ const adminRequest = async <T,>(
     },
   })
   const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw Object.assign(new Error(body.error ?? "The admin request failed."), { status: response.status })
+  if (!response.ok) {
+    const missingRoute = response.status === 404 && /\/(support-requests|features)(?:[/?]|$)/.test(path)
+    throw Object.assign(new Error(body.error ?? (missingRoute
+      ? "This endpoint is not available. Deploy the latest Supabase Edge Function and retry."
+      : "The admin request failed.")), { status: response.status })
+  }
   return body as T
 }
 
@@ -83,6 +93,143 @@ const fetchAdminData = async (signal?: AbortSignal) => {
   ])
 }
 
+const panelButton = "min-h-11 rounded-lg bg-[#622392] px-4 py-2 text-sm font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#622392] disabled:opacity-60"
+const panelField = "min-h-11 min-w-0 w-full rounded-lg border border-[#977fa6] bg-white px-3 text-sm text-[#2c104f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#622392]"
+const featureEntries = Object.entries(planFeatures) as [PlanFeature, string][]
+type BusinessFeatureChange = { feature: PlanFeature; enabled: boolean } | { monthlySupportLimit: number }
+
+function BusinessFeatureMatrix({ business, busy, onSave }: {
+  business: AdminBusiness
+  busy: boolean
+  onSave: (change: BusinessFeatureChange) => void
+}) {
+  const { subscription } = business
+  const manual = !subscription.required
+  const allowance = subscription.monthlySupportLimit
+  return (
+    <section className="mt-5 grid gap-3 rounded-2xl border border-[#dacbe4] bg-[#faf6fc] p-4 text-sm text-[#2c104f]" aria-labelledby="business-features-title">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="business-features-title" className="text-lg font-extrabold">Feature access</h3>
+        <span className="rounded-full bg-[#eee2f5] px-3 py-1 font-semibold">
+          {manual ? "Manual settings" : subscription.tierName ? `Automatic · ${subscription.tierName}` : "Awaiting paid plan"}
+        </span>
+      </div>
+      <p>{manual
+        ? "Choose Yes or No to save access for this business. Once Dodo confirms a paid subscription, the business follows that plan automatically."
+        : subscription.tierName
+          ? "This business follows its subscription plan. To change the plan’s features for all subscribers, go to Admin → Payments."
+          : "Dodo will apply the selected plan once it confirms payment. The settings shown are the business’s current allowances."}
+      </p>
+      {(business.paused || !subscription.effectiveAccess) && <p className="font-semibold">Business access is restricted. The settings below do not override that restriction.</p>}
+      <table className="w-full table-fixed text-left">
+        <thead className="border-b border-[#dacbe4]">
+          <tr><th scope="col" className="py-2 pr-2">Feature</th><th scope="col" className="w-28 py-2 text-center">Enabled</th></tr>
+        </thead>
+        <tbody>
+          {featureEntries.map(([feature, label]) => {
+            const enabled = subscription.entitlements?.includes(feature) ?? (feature === "billing" ? business.billingEnabled : feature === "accounts" ? business.accountsEnabled : undefined)
+            return <tr className="border-b border-[#dacbe4]" key={feature}>
+              <th scope="row" id={`business-feature-${feature}`} className="break-words py-2 pr-2 font-semibold">{label}</th>
+              <td className="py-1 text-center">
+                {manual ? <div className="inline-flex rounded-lg border border-[#ad91be] bg-white p-0.5" role="group" aria-labelledby={`business-feature-${feature}`}>
+                  {([true, false] as const).map((value) => <button key={String(value)} type="button"
+                    aria-pressed={enabled === value} aria-disabled={busy || enabled === undefined}
+                    onClick={() => { if (!busy && enabled !== undefined && enabled !== value) onSave({ feature, enabled: value }) }}
+                    className={`min-h-11 min-w-11 rounded-md px-1 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#622392] ${busy ? "cursor-wait" : ""} ${enabled === value ? "bg-[#622392] text-white" : "text-[#522070] hover:bg-[#eee2f5]"}`}>
+                    {value ? "Yes" : "No"}
+                  </button>)}
+                </div> : <span className="inline-flex rounded-md bg-[#eee2f5] px-3 py-1.5 font-bold">{enabled === undefined ? "—" : enabled ? "Yes" : "No"}</span>}
+              </td>
+            </tr>
+          })}
+        </tbody>
+      </table>
+      {manual ? <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+        event.preventDefault()
+        const next = Number(new FormData(event.currentTarget).get("allowance"))
+        if (next !== allowance) onSave({ monthlySupportLimit: next })
+      }}>
+        <label className="grid flex-1 gap-1 font-semibold">Free support requests per month
+          <input key={allowance} name="allowance" className={panelField} type="number" min="0" max="100" step="1" defaultValue={allowance ?? 0} required />
+        </label>
+        <button className={panelButton} type="submit" disabled={busy}>Save allowance</button>
+      </form> : <p><b>Free support requests per month:</b> {allowance ?? "—"}</p>}
+    </section>
+  )
+}
+
+function PlanEditor({ plan, onSaved }: { plan: PlanSettings; onSaved: (plan: PlanSettings) => void }) {
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState("")
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    setSaving(true)
+    setFeedback("")
+    try {
+      const monthly = Math.round(Number(fields.get("monthly")) * 100)
+      const annual = Math.round(Number(fields.get("annual")) * 100)
+      const { plan: saved } = await adminRequest<{ plan: PlanSettings }>(`/admin/plans/${plan.slug}`, {
+        method: "PUT", body: JSON.stringify({ monthly, annual,
+          supportLimit: Number(fields.get("supportLimit")), entitlements: fields.getAll("entitlements") }),
+      })
+      onSaved(saved)
+      setFeedback(monthly !== plan.monthly || annual !== plan.annual
+        ? "Saved. Link matching INR products to enable checkout at the new prices."
+        : "Plan settings saved.")
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "Unable to save plan settings.")
+    } finally { setSaving(false) }
+  }
+  return (
+    <form className="grid content-start gap-3 rounded-xl border border-[#dacbe4] bg-white p-4" onSubmit={save}>
+      <h3 className="text-xl font-extrabold">{plan.name}</h3>
+      <div className="grid grid-cols-2 gap-3">
+        {(["monthly", "annual"] as const).map((interval) => <label key={interval} className="grid gap-1 font-semibold">
+          {interval === "monthly" ? "Monthly (₹)" : "Annual (₹)"}
+          <input className={panelField} name={interval} type="number" inputMode="decimal" min="1" max="1000000" step="0.01" required defaultValue={plan[interval] / 100} />
+        </label>)}
+      </div>
+      <label className="grid gap-1 font-semibold">Free support requests per month
+        <input className={panelField} name="supportLimit" type="number" min="0" max="100" step="1" required defaultValue={plan.supportLimit} />
+      </label>
+      <fieldset className="grid gap-1">
+        <legend className="font-bold">Included features</legend>
+        {featureEntries.map(([key, name]) => <label className="flex min-h-11 items-center gap-2 rounded px-1" key={key}>
+          <input type="checkbox" className="size-4 accent-[#622392] focus-visible:outline-2 focus-visible:outline-offset-2" name="entitlements" value={key} defaultChecked={plan.entitlements.includes(key)} />
+          <span>{name}</span>
+        </label>)}
+      </fieldset>
+      <button className={`${panelButton} justify-self-start`} type="submit" disabled={saving}>{saving ? "Saving…" : `Save ${plan.name}`}</button>
+      {feedback && <p role="status">{feedback}</p>}
+    </form>
+  )
+}
+
+function PlanAdministration({ onSaved }: { onSaved: () => void }) {
+  const [plans, setPlans] = useState<PlanSettings[]>([])
+  const [message, setMessage] = useState("Loading plan settings…")
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    adminRequest<{ plans: PlanSettings[] }>("/admin/plans", { signal: controller.signal }).then(({ plans }) => {
+      if (!controller.signal.aborted) { setPlans(plans); setMessage("") }
+    }).catch((error) => {
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "Unable to load plan settings.")
+    })
+    return () => controller.abort()
+  }, [revision])
+  return <section className="my-4 grid gap-3 rounded-2xl bg-[#faf6fc] p-4 text-sm text-[#2c104f] sm:p-6" aria-label="Plan pricing and features">
+    <h2 className="text-2xl font-extrabold">Plan pricing and features</h2>
+    <p>Changes appear on the public pricing page when saved. To enable checkout, tag one matching recurring INR product per plan and interval in Dodo with <code>perklyn_plan</code> (starter for Base, pro, max) and <code>perklyn_interval</code> (monthly or annual), then select Link Dodo products. When changing a price, move the tags to a new product so existing subscriptions keep their rates.</p>
+    {message && <div role="status">{message}</div>}
+    {message && plans.length === 0 && message !== "Loading plan settings…" && <button type="button" className={`${panelButton} justify-self-start`}
+      onClick={() => { setMessage("Loading plan settings…"); setRevision(revision + 1) }}>Try again</button>}
+    <div className="grid gap-4 md:grid-cols-3">{plans.map((plan) => <PlanEditor key={plan.slug} plan={plan}
+      onSaved={(saved) => { setPlans((items) => items.map((item) => item.slug === saved.slug ? saved : item)); onSaved() }} />)}</div>
+  </section>
+}
+
 export default function AdminPortal() {
   const [phoneCountry, setPhoneCountry] = useState("India")
   const [phone, setPhone] = useState("")
@@ -93,6 +240,14 @@ export default function AdminPortal() {
     "businesses",
   )
   const [query, setQuery] = useState("")
+  const [onlyOpenSupport, setOnlyOpenSupport] = useState(false)
+  const [selectedBusinessId, setSelectedBusinessId] = useState<number | null>(null)
+  const businessDialog = useRef<HTMLDialogElement>(null)
+  const businessTrigger = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    const dialog = businessDialog.current
+    if (selectedBusinessId !== null && dialog && !dialog.open) dialog.showModal()
+  }, [selectedBusinessId])
   const [message, setMessage] = useState("")
   const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
   const [testingDodo, setTestingDodo] = useState(false)
@@ -174,7 +329,7 @@ export default function AdminPortal() {
     try {
       const result = await adminRequest<{ linked: number }>("/admin/dodo-products/sync", { method: "POST" })
       await testDodoConnection()
-      setMessage(`${result.linked} Dodo products linked to the fixed site pricing.`)
+      setMessage(`${result.linked} Dodo products linked to the INR plan prices.`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to link the Dodo products.")
     } finally {
@@ -242,6 +397,8 @@ export default function AdminPortal() {
     setAuthenticated(false)
     setBusinesses([])
     setCustomers([])
+    setSelectedBusinessId(null)
+    setOnlyOpenSupport(false)
     setPasswordCustomerId(null)
     setNewCustomerPassword("")
     setConfirmCustomerPassword("")
@@ -297,79 +454,24 @@ export default function AdminPortal() {
     }
   }
 
-  const updateBillingAccess = async (business: AdminBusiness) => {
-    const billingEnabled = !business.billingEnabled
-    if (
-      !window.confirm(
-        `${billingEnabled ? "Enable" : "Disable"} billing access for business ID ${business.id} (${business.name})?`,
-      )
-    )
-      return
+  const saveBusinessFeature = async (business: AdminBusiness, change: BusinessFeatureChange) => {
+    if (updatingId !== null) return
     setUpdatingId(business.id)
     setMessage("")
     try {
-      await adminRequest(
-        `/admin/businesses/${business.id}/billing-access`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ billingEnabled }),
-        },
+      const { subscription } = await adminRequest<{ subscription: AdminBusiness["subscription"] }>(
+        `/admin/businesses/${business.id}/features`, { method: "PUT", body: JSON.stringify(change) },
       )
-      setBusinesses((items) =>
-        items.map((item) =>
-          item.id === business.id ? { ...item, billingEnabled } : item,
-        ),
-      )
-      setMessage(
-        `Billing access for business ID ${business.id} is now ${
-          billingEnabled ? "enabled" : "disabled"
-        }.`,
-      )
+      setBusinesses((items) => items.map((item) => item.id !== business.id ? item : {
+        ...item, subscription, billingEnabled: Boolean(subscription.entitlements?.includes("billing")),
+        accountsEnabled: Boolean(subscription.entitlements?.includes("accounts")),
+      }))
+      setMessage("feature" in change
+        ? `${planFeatures[change.feature]}: ${change.enabled ? "Yes" : "No"}. Saved.`
+        : "Support allowance saved.")
     } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to change billing access.",
-      )
-    } finally {
-      setUpdatingId(null)
-    }
-  }
-
-  const updateAccountsAccess = async (business: AdminBusiness) => {
-    const accountsEnabled = !business.accountsEnabled
-    if (
-      !window.confirm(
-        `${accountsEnabled ? "Enable" : "Disable"} Accounts access for business ID ${business.id} (${business.name})?`,
-      )
-    )
-      return
-    setUpdatingId(business.id)
-    setMessage("")
-    try {
-      await adminRequest(
-        `/admin/businesses/${business.id}/accounts-access`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ accountsEnabled }),
-        },
-      )
-      setBusinesses((items) =>
-        items.map((item) =>
-          item.id === business.id ? { ...item, accountsEnabled } : item,
-        ),
-      )
-      setMessage(
-        `Accounts access for business ID ${business.id} is now ${
-          accountsEnabled ? "enabled" : "disabled"
-        }.`,
-      )
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to change Accounts access.",
-      )
+      if ((error as { status?: number }).status === 409) await loadAdminData()
+      setMessage(error instanceof Error ? error.message : "Unable to save business features.")
     } finally {
       setUpdatingId(null)
     }
@@ -529,13 +631,13 @@ export default function AdminPortal() {
 
   const filteredBusinesses = useMemo(() => {
     const search = query.trim().toLowerCase()
-    if (!search) return businesses
     return businesses.filter((business) =>
+      (!onlyOpenSupport || business.id === selectedBusinessId || Boolean(business.openSupportRequests)) &&
       `${business.id} ${business.name} ${business.category} ${business.ownerName} ${business.ownerPhone}`
         .toLowerCase()
         .includes(search),
     )
-  }, [businesses, query])
+  }, [businesses, query, onlyOpenSupport, selectedBusinessId])
   const filteredCustomers = useMemo(() => {
     const search = query.trim().toLowerCase()
     if (!search) return customers
@@ -734,7 +836,7 @@ export default function AdminPortal() {
                 ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
                 : view === "customers"
                   ? "Review account age and the number of days since each customer last logged in."
-                  : "Check the Dodo connection and link products for the fixed public plans."}
+                  : "Edit pricing and plan access, then link matching Dodo products."}
             </p>
           </div>
           <div className="admin-summary">
@@ -778,8 +880,9 @@ export default function AdminPortal() {
             )}
           </div>
         </div>
-        {view !== "payments" && <div className="admin-toolbar">
+        {view !== "payments" && <div className="admin-toolbar flex-wrap">
           <input
+            aria-label={view === "businesses" ? "Search businesses" : "Search customers"}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={
@@ -788,6 +891,11 @@ export default function AdminPortal() {
                 : "Search customers by name, phone, or email"
             }
           />
+          {view === "businesses" && <button id="admin-open-support-filter" type="button" aria-pressed={onlyOpenSupport}
+            className={`${panelButton} ${onlyOpenSupport ? "ring-2 ring-offset-2 ring-[#622392]" : ""}`}
+            onClick={() => setOnlyOpenSupport(!onlyOpenSupport)}>
+            {onlyOpenSupport ? "Showing open support" : "Has open support"} · {businesses.filter((business) => business.openSupportRequests).length}
+          </button>}
           <span>
             {view === "businesses"
               ? filteredBusinesses.length
@@ -819,7 +927,7 @@ export default function AdminPortal() {
                 {dodoDiagnostic && (
                   <div role="status" className="grid gap-2">
                     <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · Checkout {dodoDiagnostic.checkoutEnabled ? "enabled" : "disabled"} · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
-                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} linked products · ${dodoDiagnostic.unmappedCount ?? 0} fixed prices missing a product`}</small>
+                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} linked products · ${dodoDiagnostic.unmappedCount ?? 0} INR prices missing a product`}</small>
                     {dodoDiagnostic.failedEvents?.map((event) => (
                       <small key={event.event_id}>Webhook awaiting review: {event.event_type} · {event.event_id}</small>
                     ))}
@@ -841,18 +949,25 @@ export default function AdminPortal() {
                 </button>
               </div>
             </section>
+            <PlanAdministration onSaved={() => setDodoDiagnostic(null)} />
             <a href="/pricing" className="inline-flex min-h-11 items-center rounded px-2 text-sm font-bold text-white underline focus-visible:outline-2">View public pricing</a>
           </>
         ) : view === "businesses" ? (
           <div className="admin-business-list">
             {filteredBusinesses.map((business) => (
               <article
-                className={business.paused ? "is-paused" : ""}
+                className={`grid-cols-[minmax(0,1fr)_auto]! md:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,12rem)]! ${business.paused ? "is-paused" : ""}`}
                 key={business.id}
               >
                 <div className="admin-business-id">
                   <span>Business ID</span>
-                  <strong>{business.id}</strong>
+                  <button type="button" className="min-h-11 rounded px-2 text-left underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2"
+                    aria-haspopup="dialog" aria-label={`Manage ${business.name}, business ID ${business.id}`}
+                    onClick={(event) => {
+                      businessTrigger.current = event.currentTarget
+                      setMessage("")
+                      setSelectedBusinessId(business.id)
+                    }}><strong>{business.id}</strong></button>
                 </div>
                 <div className="admin-business-details">
                   <b>{business.name}</b>
@@ -862,6 +977,9 @@ export default function AdminPortal() {
                       .filter(Boolean)
                       .join(" · ") || "Owner details unavailable"}
                   </small>
+                  {!!business.openSupportRequests && <span className="mt-1 font-semibold">
+                    {business.openSupportRequests} open support {business.openSupportRequests === 1 ? "request" : "requests"}
+                  </span>}
                 </div>
                 <span className="admin-status">
                   {business.paused ? "Paused" : "Active"}
@@ -886,8 +1004,31 @@ export default function AdminPortal() {
                       ).toLocaleString("en-IN")}
                     </small>
                   )}
+                </div>
+                {selectedBusinessId === business.id && <dialog
+                  ref={businessDialog}
+                  className="m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100%-2rem))] max-w-none overflow-y-auto rounded-2xl border border-[#dacbe4] bg-white p-5 text-[#2c104f] shadow-2xl backdrop:bg-[#1a0a31]/70 sm:p-7"
+                  aria-labelledby="admin-business-dialog-title"
+                  onClose={() => {
+                    setSelectedBusinessId(null)
+                    requestAnimationFrame(() => {
+                      if (businessTrigger.current?.isConnected) businessTrigger.current.focus()
+                      else document.getElementById("admin-open-support-filter")?.focus()
+                    })
+                  }}>
+                  <header className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 break-words">
+                      <p className="text-sm font-bold">Business ID {business.id}</p>
+                      <h2 id="admin-business-dialog-title" className="text-2xl font-extrabold">{business.name}</h2>
+                      <p className="mt-1 text-sm">{business.paused ? "Paused" : "Active"} · {business.subscription.exempt ? "Payment exempt" : business.subscription.tierName || "Plan required"}</p>
+                    </div>
+                    <button type="button" autoFocus className={panelButton} onClick={() => businessDialog.current?.close()}>Close</button>
+                  </header>
+                  <div role="status" className="mt-3 text-sm">{message}</div>
+                  <section aria-label="Business access settings" className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    className={panelButton}
                     disabled={updatingId === business.id}
                     onClick={() => updateSubscriptionRequirement(business)}
                   >
@@ -897,6 +1038,8 @@ export default function AdminPortal() {
                   </button>
                   {business.subscription.required && (
                     <select
+                      aria-label="Subscription access override"
+                      className={`${panelField} w-auto! max-w-full`}
                       value={business.subscription.accessOverride ?? "none"}
                       disabled={updatingId === business.id}
                       onChange={(event) =>
@@ -911,45 +1054,11 @@ export default function AdminPortal() {
                       <option value="force_restricted">Force restricted</option>
                     </select>
                   )}
-                </div>
-                <button
-                  className={
-                    business.billingEnabled ? "billing-on" : "billing-off"
-                  }
-                  disabled={
-                    updatingId === business.id ||
-                    business.subscription.required
-                  }
-                  onClick={() => updateBillingAccess(business)}
-                >
-                  {business.subscription.required
-                    ? "Billing: managed by plan"
-                    : updatingId === business.id
-                    ? "Updating…"
-                    : business.billingEnabled
-                      ? "Disable billing"
-                      : "Enable billing"}
+                <button className={panelButton} type="button" disabled={loading || updatingId === business.id} onClick={loadAdminData}>
+                  {loading ? "Refreshing…" : "Refresh access"}
                 </button>
                 <button
-                  className={
-                    business.accountsEnabled ? "billing-on" : "billing-off"
-                  }
-                  disabled={
-                    updatingId === business.id ||
-                    business.subscription.required
-                  }
-                  onClick={() => updateAccountsAccess(business)}
-                >
-                  {business.subscription.required
-                    ? "Accounts: managed by plan"
-                    : updatingId === business.id
-                      ? "Updating…"
-                      : business.accountsEnabled
-                        ? "Disable Accounts"
-                        : "Enable Accounts"}
-                </button>
-                <button
-                  className={business.paused ? "resume" : "pause"}
+                  className={panelButton}
                   disabled={updatingId === business.id}
                   onClick={() => updateBusinessStatus(business)}
                 >
@@ -959,6 +1068,13 @@ export default function AdminPortal() {
                       ? "Resume"
                       : "Pause"}
                 </button>
+                  </section>
+                  <BusinessFeatureMatrix business={business} busy={updatingId === business.id || loading}
+                    onSave={(change) => void saveBusinessFeature(business, change)} />
+                  <BusinessSupport businessId={business.id} request={adminRequest} admin onStatusChanged={(delta) =>
+                    setBusinesses((items) => items.map((item) => item.id === business.id && item.openSupportRequests != null
+                      ? { ...item, openSupportRequests: Math.max(0, item.openSupportRequests + delta) } : item))} />
+                </dialog>}
               </article>
             ))}
             {!loading && filteredBusinesses.length === 0 && (

@@ -1,8 +1,8 @@
 import {
   appReturnUrl, checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions,
-  dodoSnapshot, dodoWebhookSecret, freeDodoProduct, providerUrl, validateDodoProduct, verifyDodoWebhook,
+  dodoSnapshot, dodoWebhookSecret, providerUrl, validateDodoProduct, verifyDodoWebhook,
 } from "./dodo.ts"
-import { billingIntervals, matchesCatalogPrice, subscriptionCatalog } from "./subscription_catalog.ts"
+import { billingIntervals, matchesCatalogPrice, readPlanSettings, subscriptionCatalog } from "./subscription_catalog.ts"
 
 export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   const { adminClient: db, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
@@ -52,16 +52,15 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const deviceAccounts = await kv.get(`signup-device:${await hashText(device)}`)
       if (deviceAccounts?.accountIds?.length >= 5)
         return c.json({ error: "This device has reached its account limit." }, 429)
-      const isFree = body.freeSignup === true
-      if (isFree && !freeDodoProduct()) return c.json({ error: "Free checkout is not available." }, 503)
-      const price = isFree ? null : await priceInput(body.tierPriceId)
+      if (body.freeSignup === true) return c.json({ error: "Choose Base, Pro, or Max to sign up." }, 400)
+      const price = await priceInput(body.tierPriceId)
       const token = randomToken()
       const pending: any = dodo.checked(await db().from("pending_business_signups").insert({
         token_hash: await hashText(token), owner_name: name, business_name: businessName, phone, email,
-        tier_price_id: price?.id ?? null, expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+        tier_price_id: price.id, expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
       }).select("id").single())
       const checkout = await dodo.start({
-        priceId: price?.id ?? null, interval: price?.interval, cents: Number(price?.amount_paise ?? 0),
+        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise), currency: price.currency,
         target: `signup:${await hashText(phone)}`, signupId: pending.id, email, name,
       })
       return c.json({ ...checkout, token })
@@ -160,7 +159,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const email = profile?.email ?? user.email
       if (!email) return c.json({ error: "A billing email is required. Contact support." }, 409)
       return c.json(await dodo.start({
-        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise),
+        priceId: price.id, interval: price.interval, cents: Number(price.amount_paise), currency: price.currency,
         target: `business:${subscription.id}`, subscriptionId: subscription.id,
         name: profile?.name || merchant.name, email,
       }))
@@ -196,8 +195,10 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
         return c.json({ error: "There is no active Dodo subscription to change." }, 409)
       const price = await priceInput(body.tierPriceId)
       if (s.tier_price_id === price.id) return c.json({ error: "Choose a different plan." }, 400)
+      if (s.subscription_tier_prices?.currency !== price.currency)
+        return c.json({ error: "Your existing subscription keeps its original currency. Contact support to move to an INR plan." }, 409)
       const product = await dodo.mapProduct(price.id)
-      validateDodoProduct(await dodoRequest(`/products/${encodeURIComponent(product)}`), product, price.interval, Number(price.amount_paise))
+      validateDodoProduct(await dodoRequest(`/products/${encodeURIComponent(product)}`), product, price.interval, Number(price.amount_paise), price.currency)
       await dodoRequest(`/subscriptions/${encodeURIComponent(s.dodo_subscription_id)}/change-plan`, "POST", {
         product_id: product, quantity: 1, effective_at: "next_billing_date",
         proration_billing_mode: "full_immediately", on_payment_failure: "prevent_change", cancel_scheduled_change_plan: true,
@@ -247,11 +248,13 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const mode = dodoMode()
       const mappings: any[] = dodo.checked(await db().from("dodo_subscription_products").select("tier_price_id").eq("mode", mode))
       const prices: any[] = dodo.checked(await db().from("subscription_tier_prices")
-        .select("id,interval,currency,amount_paise,subscription_tiers!inner(slug,published,archived_at)").is("retired_at", null)
+        .select("id,interval,currency,amount_paise,subscription_tiers!inner(*)").is("retired_at", null)
         .eq("subscription_tiers.published", true).is("subscription_tiers.archived_at", null))
-      const mappedCount = prices.filter((price) =>
-        matchesCatalogPrice(price.subscription_tiers?.slug, price.interval, price.currency, price.amount_paise) &&
-        mappings.some((mapping) => mapping.tier_price_id === price.id)).length
+      const mappedCount = prices.filter((price) => {
+        const plan = readPlanSettings(price.subscription_tiers)
+        return plan && matchesCatalogPrice(plan, price.interval, price.currency, price.amount_paise) &&
+          mappings.some((mapping) => mapping.tier_price_id === price.id)
+      }).length
       const failedEvents = dodo.checked(await db().from("dodo_webhook_inbox").select("event_id,event_type,received_at")
         .eq("mode", mode).eq("status", "failed").order("received_at", { ascending: false }).limit(10))
       const unfinished = dodo.checked(await db().from("dodo_checkout_attempts").select("id,provider_subscription_id,checked_at")
@@ -282,27 +285,25 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
         if (result.items.length < 50) break
         if (page === 7) throw new Error("The Dodo catalog is too large to verify safely.")
       }
-      const catalog = await Promise.all(subscriptionCatalog.map(async (plan) => ({
-        plan,
+      const tiers: any[] = dodo.checked(await db().from("subscription_tiers").select("*")
+        .in("slug", subscriptionCatalog.map((plan) => plan.slug)))
+      if (tiers.length !== subscriptionCatalog.length || tiers.some((tier) => !readPlanSettings(tier)))
+        throw new Error("Apply the INR plan migration before linking Dodo products.")
+      const catalog = await Promise.all(tiers.map(async (tier) => ({
+        id: tier.id,
         products: await Promise.all(billingIntervals.map(async (interval) => {
+          const plan = readPlanSettings(tier)!
           const matches = items.filter((item) => item.metadata?.perklyn_plan === plan.slug &&
             item.metadata?.perklyn_interval === interval)
           const product = matches[0]?.product_id
           if (matches.length !== 1 || typeof product !== "string")
             throw new Error(`Tag exactly one Dodo product for ${plan.name} / ${interval}.`)
           const info = await dodoRequest(`/products/${encodeURIComponent(product)}`)
-          const tax_inclusive = validateDodoProduct(info, product, interval, plan[interval])
+          const tax_inclusive = validateDodoProduct(info, product, interval, plan[interval], "INR")
           return { interval, cents: plan[interval], product, tax_inclusive }
         })),
       })))
-      for (const [index, { plan, products }] of catalog.entries()) {
-        const tier: any = dodo.checked(await db().from("subscription_tiers").upsert({
-          slug: plan.slug, name: plan.name, description: plan.description,
-          entitlements: plan.entitlements, draft_monthly_paise: plan.monthly, draft_annual_paise: plan.annual,
-          annual_billing_months: 10, sort_order: index * 10 + 10, updated_at: new Date().toISOString(),
-        }, { onConflict: "slug" }).select("id").single())
-        dodo.checked(await db().rpc("perklyn_publish_dodo_tier", { p_tier: tier.id, p_mode: dodoMode(), p_products: products }))
-      }
+      dodo.checked(await db().rpc("perklyn_publish_inr_catalog", { p_mode: dodoMode(), p_tiers: catalog }))
       return c.json({ linked: catalog.length * billingIntervals.length })
     } catch (error) { return report(c, error) }
   })

@@ -32,6 +32,30 @@ describe("subscription access", () => {
     )
   })
 
+  it("applies saved Yes/No settings to one payment-exempt business", () => {
+    const status = {
+      featureEntitlements: ["rfid", "points", "custom"],
+      billingEnabled: false, accountsEnabled: true, monthlySupportLimit: 4,
+    }
+    const custom = resolveSubscriptionAccess(null, "custom", now, status)
+    expect(custom).toMatchObject({ active: true, exempt: true, monthlySupportLimit: 4 })
+    expect(custom.entitlements).toEqual(["loyalty", "accounts", "rfid", "points", "custom"])
+    expect(resolveSubscriptionAccess(null, "billing", now, status).active).toBe(false)
+    expect(resolveSubscriptionAccess(null, "nfc", now, status).active).toBe(false)
+    expect(resolveSubscriptionAccess(null, "nfc", now).active).toBe(true)
+  })
+
+  it("switches from per-business settings to the confirmed Dodo tier", () => {
+    const status = { featureEntitlements: ["website", "custom"], billingEnabled: false, monthlySupportLimit: 9 }
+    const waiting = paid({ signup_method: "admin_converted", tier_id: null, subscription_tiers: null,
+      status: "pending", grace_ends_at: "2026-04-04T00:00:00Z" })
+    expect(resolveSubscriptionAccess(waiting, "website", now, status)).toMatchObject({ active: true, monthlySupportLimit: 9 })
+    const confirmed = { ...waiting, tier_id: "base", status: "active", dodo_subscription_id: "sub_confirmed",
+      current_period_end: "2026-05-01T00:00:00Z", subscription_tiers: { entitlements: ["loyalty", "rfid"], monthly_support_limit: 2 } }
+    expect(resolveSubscriptionAccess(confirmed, "website", now, status).active).toBe(false)
+    expect(resolveSubscriptionAccess(confirmed, "rfid", now, status)).toMatchObject({ active: true, monthlySupportLimit: 2 })
+  })
+
   it("allows a pending conversion during grace", () => {
     const result = resolveSubscriptionAccess(
       paid({
