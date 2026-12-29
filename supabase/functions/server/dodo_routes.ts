@@ -3,6 +3,7 @@ import {
   dodoSnapshot, dodoWebhookSecret, providerUrl, validateDodoProduct, verifyDodoWebhook,
 } from "./dodo.ts"
 import { billingIntervals, matchesCatalogPrice, readPlanSettings, subscriptionCatalog } from "./subscription_catalog.ts"
+import { requireSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
 
 export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   const { adminClient: db, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
@@ -87,7 +88,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
     try {
       if (!(await checkRateLimit("dodo-complete", requestIdentifier(c), 10, 60_000)))
         return c.json({ error: "Try again shortly." }, 429)
-      const { token, password } = await c.req.json()
+      const { token, password, emailChallengeId, emailCode } = await c.req.json()
       const pending = await pendingByToken(token)
       if (!pending) return c.json({ error: "Pending signup was not found." }, 404)
       if (pending.consumed_user_id) return c.json({ completed: true })
@@ -109,6 +110,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       const identity = async () => dodo.checked<string | null>(await db().rpc("perklyn_dodo_signup_identity", { p_signup: pending.id }))
       let userId = await identity()
       if (!userId) {
+        await requireSignupOtp(db(), signupOtpIdentity("business", pending.phone, pending.email, device), emailChallengeId, emailCode)
         const { data } = await db().auth.admin.createUser({
           email: pending.email, password, email_confirm: true,
           app_metadata: { perklyn_dodo_signup: pending.id },
@@ -124,7 +126,10 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
       }))
       background(sendWelcomeEmail({ userId, name: pending.owner_name, email: pending.email, role: "business" }))
       return c.json({ completed: true }, 201)
-    } catch (error) { return report(c, error) }
+    } catch (error) {
+      if (error instanceof SignupOtpError) return c.json({ error: error.message }, error.status)
+      return report(c, error)
+    }
   })
 
   app.post(`${prefix}/payments/dodo/webhook`, async (c: any) => {

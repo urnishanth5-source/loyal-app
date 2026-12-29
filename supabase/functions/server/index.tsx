@@ -10,6 +10,7 @@ import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbH
 import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
+import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -1605,6 +1606,20 @@ registerDodoRoutes(app, prefix, {
   loadTierPrice, background, sendWelcomeEmail,
 })
 
+app.post(`${prefix}/signup/email-code`, async (c) => {
+  try {
+    const body = await c.req.json()
+    const identity = signupOtpIdentity(body.role, body.phone, body.email, deviceIdentifier(c))
+    if (!(await checkRateLimit("signup-code-ip", requestIdentifier(c), 25, 3600_000)) ||
+        !(await checkRateLimit("signup-code-device", identity.device, 12, 3600_000)))
+      return c.json({ error: "Too many email code requests. Try again later." }, 429)
+    return c.json(await sendSignupOtp(adminClient(), identity))
+  } catch (error) {
+    if (error instanceof SignupOtpError) return c.json({ error: error.message }, error.status)
+    return c.json({ error: "Unable to send a signup email code." }, 503)
+  }
+})
+
 app.post(`${prefix}/signup`, async (c) => {
   try {
     const body = await c.req.json()
@@ -1665,21 +1680,6 @@ app.post(`${prefix}/signup`, async (c) => {
         },
         429,
       )
-    if (
-      !(await checkRateLimit(
-        "signup",
-        `${cleanRole}:${normalizedPhone}`,
-        5,
-        60 * 60 * 1000,
-      ))
-    )
-      return c.json(
-        {
-          error:
-            "Too many signup attempts for this phone number. Try again later.",
-        },
-        429,
-      )
     if (await kv.get(`login:${cleanRole}:${normalizedPhone}`))
       return c.json(
         { error: "An account already exists for this phone number." },
@@ -1691,6 +1691,8 @@ app.post(`${prefix}/signup`, async (c) => {
         400,
       )
     if (cleanRole === "business") {
+      if (!(await checkRateLimit("signup-business-auth", requestIdentifier(c), 20, 15 * 60_000)))
+        return c.json({ error: "Too many business signup attempts. Try again later." }, 429)
       const configuredCode = Deno.env.get("BUSINESS_AUTH_CODE")
       if (
         !configuredCode ||
@@ -1703,6 +1705,11 @@ app.post(`${prefix}/signup`, async (c) => {
           403,
         )
     }
+    await requireSignupOtp(adminClient(),
+      signupOtpIdentity(cleanRole, normalizedPhone, normalizedEmail, deviceId),
+      body.emailChallengeId, body.emailCode)
+    if (!(await checkRateLimit("signup", `${cleanRole}:${normalizedPhone}`, 5, 3600_000)))
+      return c.json({ error: "Too many signup attempts for this phone number. Try again later." }, 429)
     const { data, error } = await adminClient().auth.admin.createUser({
       email: normalizedEmail,
       password,
@@ -1775,7 +1782,8 @@ app.post(`${prefix}/signup`, async (c) => {
       }),
     )
     return c.json({ profile })
-  } catch {
+  } catch (error) {
+    if (error instanceof SignupOtpError) return c.json({ error: error.message }, error.status)
     return c.json({ error: "Unable to create the account." }, 500)
   }
 })

@@ -1321,6 +1321,8 @@ function SignIn({
       email: string
       password: string
       authorizationCode: string
+      emailChallengeId?: string
+      emailCode?: string
     },
     afterSignup?: boolean,
   ) => Promise<{ ok: boolean; message?: string }>
@@ -1378,6 +1380,28 @@ function SignIn({
   const [showPassword, setShowPassword] = useState(false)
   const [authMessage, setAuthMessage] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [emailChallenge, setEmailChallenge] = useState<{ id: string; scope: string; resendAt: number } | null>(null)
+  const [emailCode, setEmailCode] = useState("")
+  const [emailCodeSending, setEmailCodeSending] = useState(false)
+  const [emailCodeError, setEmailCodeError] = useState("")
+  const [codeClock, setCodeClock] = useState(0)
+  const codeInput = useRef<HTMLInputElement>(null)
+  const needsEmailCode = showSignup && (role === "customer" || (role === "business" &&
+    (signupMethod === "code" || Boolean(paidSignupResumeToken))))
+  const emailCodeScope = JSON.stringify([role, phone.replace(/\D/g, ""), email.trim().toLowerCase()])
+  const activeEmailChallenge = needsEmailCode && emailChallenge?.scope === emailCodeScope ? emailChallenge : null
+  const resendSeconds = activeEmailChallenge ? Math.max(0, Math.ceil((activeEmailChallenge.resendAt - codeClock) / 1000)) : 0
+  useEffect(() => {
+    const resendAt = activeEmailChallenge?.resendAt
+    if (!resendAt) return
+    const clock = window.setInterval(() => {
+      const now = Date.now()
+      setCodeClock(now)
+      if (now >= resendAt) window.clearInterval(clock)
+    }, 1000)
+    codeInput.current?.focus()
+    return () => window.clearInterval(clock)
+  }, [activeEmailChallenge])
   const [mascotBlink, setMascotBlink] = useState(0)
   useEffect(() => {
     if (role !== "business" || !showSignup) return
@@ -1456,11 +1480,42 @@ function SignIn({
     return () => { active = false; clearTimeout(timer) }
   }, [role, showSignup])
 
+  const requestEmailCode = async () => {
+    if (!role || !needsEmailCode || emailCodeSending || resendSeconds > 0) return
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !/^\d{10,15}$/.test(phone.replace(/\D/g, ""))) {
+      setEmailCodeError("Enter a valid email address and phone number first.")
+      return
+    }
+    setEmailCodeSending(true)
+    setEmailCodeError("")
+    setAuthMessage("")
+    try {
+      const result = await apiRequest<{ challengeId: string; resendAfterSeconds: number }>("/signup/email-code", {
+        method: "POST",
+        body: JSON.stringify({ role, phone, email: email.trim() }),
+      })
+      const now = Date.now()
+      setCodeClock(now)
+      setEmailCode("")
+      setEmailChallenge({ id: result.challengeId, scope: emailCodeScope, resendAt: now + result.resendAfterSeconds * 1000 })
+    } catch (error) {
+      setEmailCodeError(error instanceof Error ? error.message : "Unable to send the email code.")
+    } finally {
+      setEmailCodeSending(false)
+    }
+  }
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!role) return
+    if (!role || submitting || (needsEmailCode && emailCodeSending)) return
     setAuthorizationError("")
     setAuthMessage("")
+    if (needsEmailCode && (!activeEmailChallenge || !/^\d{6}$/.test(emailCode))) {
+      setEmailCodeError("Request and enter the 6-digit code sent to your email.")
+      codeInput.current?.focus()
+      return
+    }
+    const emailVerification = activeEmailChallenge ? { emailChallengeId: activeEmailChallenge.id, emailCode } : {}
     setSubmitting(true)
     try {
       if (
@@ -1474,6 +1529,7 @@ function SignIn({
             body: JSON.stringify({
               token: paidSignupResumeToken,
               password,
+              ...emailVerification,
             }),
           })
           sessionStorage.removeItem(paidSignupKey)
@@ -1516,6 +1572,7 @@ function SignIn({
         email: email.trim(),
         password,
         authorizationCode,
+        ...emailVerification,
       })
       if (!result.ok) {
         const message = result.message ?? "Unable to access this account."
@@ -1558,6 +1615,9 @@ function SignIn({
     setShowRecovery(false)
     setAuthorizationError("")
     setAuthMessage("")
+    setEmailChallenge(null)
+    setEmailCode("")
+    setEmailCodeError("")
     setSubscriptionTiers([])
     setSelectedTierPriceId("")
     setSignupMethod("subscription")
@@ -2002,9 +2062,26 @@ function SignIn({
                       placeholder="you@example.com"
                     />
                     <span className="field-help">
-                      No verification is required to create your account.
+                      {needsEmailCode ? "We’ll send a one-time code to verify this email. You won’t need a code to sign in." : "You’ll verify this email when you finish creating your account after checkout."}
                     </span>
                   </label>
+                )}
+                {needsEmailCode && (
+                  <fieldset className="grid gap-2 rounded-xl border border-[#d9c7e7] p-3 text-sm text-[#45206f]">
+                    <legend className="px-1 font-bold">Verify your email</legend>
+                    {activeEmailChallenge && <label className="field-label">
+                      6-digit email code
+                      <input ref={codeInput} required className="field min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
+                        type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}"
+                        value={emailCode} onChange={(event) => { setEmailCode(event.target.value.replace(/\D/g, "").slice(0, 6)); setEmailCodeError("") }} />
+                    </label>}
+                    <Button type="button" variant="secondary" className="min-h-11 justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
+                      disabled={submitting || emailCodeSending || resendSeconds > 0} onClick={requestEmailCode}>
+                      {emailCodeSending ? "Sending code…" : resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : activeEmailChallenge ? "Resend code" : "Send email code"}
+                    </Button>
+                    {activeEmailChallenge && <p role="status">Code sent to {email.trim()}. Check your inbox or spam folder. The code expires after 10 minutes.</p>}
+                    {emailCodeError && <p role="alert">{emailCodeError}</p>}
+                  </fieldset>
                 )}
                 {(!showSignup || role !== "business" || signupMethod === "code" || paidSignupResumeToken) && <label className="field-label">
                   Password
@@ -2190,7 +2267,7 @@ function SignIn({
                   </div>
                 )}
                 <Button
-                  disabled={submitting || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingDodo && !paidSignupResumeToken)}
+                  disabled={submitting || (needsEmailCode && emailCodeSending) || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingDodo && !paidSignupResumeToken)}
                   type="submit"
                   className={`w-full justify-center py-4 ${
                     showSignup ? "" : "auth-signin-button"
@@ -2215,6 +2292,9 @@ function SignIn({
                     setShowSignup(!showSignup)
                     setAuthorizationError("")
                     setAuthMessage("")
+                    setEmailChallenge(null)
+                    setEmailCode("")
+                    setEmailCodeError("")
                   }}
                   className="font-extrabold text-[#7b23c7] hover:underline"
                 >
@@ -8458,6 +8538,8 @@ function PerklynApp({ onWorkerSession }: { onWorkerSession: (token: string) => v
       email: string
       password: string
       authorizationCode: string
+      emailChallengeId?: string
+      emailCode?: string
     },
     afterSignup = false,
   ) => {
