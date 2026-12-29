@@ -536,32 +536,38 @@ function PricingPage() {
             ))}
           </div>
         </section>
-        <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3" aria-label={`${interval} business plans`}>
+        <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3 md:gap-4" aria-label={`${interval} business plans`}>
           {plans.map((plan) => {
-            const featured = plan.slug === "pro" && plan.entitlements.includes("billing")
+            const featured = plan.slug === "pro"
             return (
-              <article key={plan.slug} className={`flex min-w-0 flex-col rounded-3xl border bg-white p-6 sm:p-7 ${featured ? "border-[#924bb9] shadow-[0_12px_36px_#54247a1a]" : "border-[#e6d7ef]"}`}>
-                <div className="flex min-h-8 flex-wrap items-center gap-2">
-                  <h2 className="text-2xl font-extrabold tracking-tight">{plan.name}</h2>
-                  {featured && <span className="rounded-full bg-[#f1e5f8] px-2.5 py-1 text-xs font-bold text-[#57217d]">Loyalty + POS</span>}
+              <article key={plan.slug} className={`relative flex min-w-0 flex-col rounded-3xl border p-6 sm:p-7 ${featured
+                ? "border-[#662392] bg-linear-to-br from-[#58207e] to-[#2c104f] text-white shadow-[0_16px_36px_#54247a38] md:-translate-y-2"
+                : "border-[#e6d7ef] bg-white"}`}>
+                {featured && <div className="absolute inset-x-5 -top-3.5 flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f8d8ee] px-3 py-1 text-sm font-extrabold text-[#481452]">
+                    <span aria-hidden="true"><Icon name="spark" size={14} /></span>Most popular
+                  </span>
+                </div>}
+                <div className="flex min-h-9 items-center">
+                  <h2 className={`${featured ? "text-3xl" : "text-2xl"} font-extrabold tracking-tight`}>{plan.name}</h2>
                 </div>
-                <p className="mt-2 text-sm leading-relaxed text-[#574363]">{plan.description}</p>
+                <p className={`mt-2 text-sm leading-relaxed ${featured ? "text-[#f0e3f7]" : "text-[#574363]"}`}>{plan.description}</p>
                 <div className="mt-6 flex flex-wrap items-baseline gap-2">
-                  <strong className="text-4xl font-extrabold tracking-[-.055em]">{formatSubscriptionPrice(plan[interval])}</strong>
-                  <span className="text-sm font-semibold text-[#574363]">INR / {interval === "monthly" ? "month" : "year"}</span>
+                  <strong className={`${featured ? "text-5xl md:text-4xl lg:text-5xl" : "text-4xl"} min-w-0 wrap-anywhere font-extrabold tracking-[-.055em]`}>{formatSubscriptionPrice(plan[interval])}</strong>
+                  <span className={`text-sm font-semibold ${featured ? "text-[#f0e3f7]" : "text-[#574363]"}`}>INR / {interval === "monthly" ? "month" : "year"}</span>
                 </div>
-                <ul className="mt-5 flex-1 space-y-3 border-t border-[#eee5f3] pt-5">
+                <ul className={`mt-5 flex-1 space-y-3 border-t pt-5 ${featured ? "border-[#9763b1]" : "border-[#eee5f3]"}`}>
                   {plan.entitlements.map((feature) => <li key={feature} className="flex items-start gap-2 text-sm font-medium">
-                    <span aria-hidden="true" className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>{planFeatures[feature]}
+                    <span aria-hidden="true" className={`mt-0.5 ${featured ? "text-[#ffc0e5]" : "text-[#632891]"}`}><Icon name="check" size={16} /></span>{planFeatures[feature]}
                   </li>)}
                   {plan.supportLimit > 0 && <li className="flex items-start gap-2 text-sm font-medium">
-                    <span aria-hidden="true" className="mt-0.5 text-[#632891]"><Icon name="check" size={16} /></span>
+                    <span aria-hidden="true" className={`mt-0.5 ${featured ? "text-[#ffc0e5]" : "text-[#632891]"}`}><Icon name="check" size={16} /></span>
                     {plan.supportLimit} free support {plan.supportLimit === 1 ? "request" : "requests"} per month
                   </li>}
                 </ul>
-                {plan.available?.includes(interval) ? <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-[#622392] text-white hover:bg-[#502076]" : "border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8]"} ${focus}`}
+                {plan.available?.includes(interval) ? <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-white text-[#481452] hover:bg-[#f8d8ee] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ffc0e5]" : `border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8] ${focus}`}`}
                   href={`/?plan=${plan.slug}&interval=${interval}`}>Choose {plan.name}</a>
-                  : <p className="mt-6 flex min-h-11 items-center justify-center rounded-xl bg-[#f1e5f8] px-4 text-center text-sm font-semibold text-[#574363]" role="status">
+                  : <p className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-semibold ${featured ? "bg-[#481961] text-[#f0e3f7]" : "bg-[#f1e5f8] text-[#574363]"}`} role="status">
                     {loadingPlans ? "Checking availability…" : "Online checkout unavailable"}
                   </p>}
               </article>
