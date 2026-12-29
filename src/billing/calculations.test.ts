@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { billingPercentageDiscountPaise, calculateBillingTotals } from "./calculations"
 import type { CartLine } from "./types"
+import { readRewardCoupon, rewardCouponAmount } from "../../supabase/functions/server/reward_coupon"
 
 const line = (patch: Partial<CartLine> = {}): CartLine => ({
   id: "line-1",
@@ -17,6 +18,24 @@ const line = (patch: Partial<CartLine> = {}): CartLine => ({
 })
 
 describe("billing calculations", () => {
+  it("stacks a percent coupon after item and bill discounts before GST", () => {
+    const lines = [line({ unitPricePaise: 12000, priceIncludesTax: false, lineDiscountPaise: 1000 })]
+    const manual = calculateBillingTotals(lines, 1000, "33", "29")
+    const coupon = rewardCouponAmount({ type: "percent", value: 2500 },
+      manual.purchaseSubtotalPaise - manual.lineDiscountPaise, manual.cartDiscountPaise)
+    expect(coupon).toBe(2500)
+    expect(calculateBillingTotals(lines, manual.cartDiscountPaise + coupon, "33", "29"))
+      .toMatchObject({ taxablePaise: 7500, igstPaise: 1350, totalPaise: 8850 })
+  })
+
+  it("caps a fixed coupon at the remaining bill and rejects invalid reward configurations", () => {
+    const coupon = readRewardCoupon({ type: "fixed", value: 10000 })!
+    expect(rewardCouponAmount(coupon, 5000, 3000)).toBe(2000)
+    expect(rewardCouponAmount(coupon, 5000, 6000)).toBe(0)
+    expect(readRewardCoupon(undefined)).toBeNull()
+    expect(() => readRewardCoupon({ type: "percent", value: 10001 })).toThrow()
+    expect(() => readRewardCoupon({ type: "fixed", value: 0.5 })).toThrow()
+  })
   it("recalculates the bill discount after an added item and item-level discounts", () => {
     const lines = [line({ unitPricePaise: 10000, gstRateBps: 0, lineDiscountPaise: 1000 }),
       line({ id: "added-item", unitPricePaise: 5000, gstRateBps: 0 })]

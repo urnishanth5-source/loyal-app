@@ -10,6 +10,7 @@ import {
 import { BrowserMultiFormatReader } from "@zxing/browser"
 import JsBarcode from "jsbarcode"
 import { apiRequest as ownerApiRequest } from "./supabase"
+import { rewardCouponAmount, type RewardCoupon } from "../supabase/functions/server/reward_coupon"
 import { WorkerAccessSettings } from "./WorkerAccess"
 import { InlineLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { countryCallingCodes } from "./countryCallingCodes"
@@ -363,6 +364,7 @@ const historicalInvoiceTotals = (sale: any): BillingTotals => ({
   returnSubtotalPaise: Number(sale.invoice.return_subtotal_paise ?? 0),
   lineDiscountPaise: Number(sale.invoice.line_discount_paise),
   cartDiscountPaise: Number(sale.invoice.cart_discount_paise),
+  couponDiscountPaise: Number(sale.invoice.coupon_discount_paise ?? 0),
   taxablePaise: Number(sale.invoice.taxable_paise),
   cgstPaise: Number(sale.invoice.cgst_paise),
   sgstPaise: Number(sale.invoice.sgst_paise),
@@ -759,8 +761,12 @@ export default function BillingWorkspace({
   const [lastInvoice, setLastInvoice] = useState<BillingInvoiceSummary | null>(
     null,
   )
+  const [completedTotals, setCompletedTotals] = useState<BillingTotals | null>(null)
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
+  const [rewardCode, setRewardCode] = useState("")
+  const [rewardCodeMessage, setRewardCodeMessage] = useState("")
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; coupon: RewardCoupon; customerId: string; businessId: number } | null>(null)
   const percentageDiscountPaise = useMemo(() => {
     const netBeforeCartDiscount = cart.reduce((sum, line) => {
       if (line.lineType === "return") return sum
@@ -775,7 +781,10 @@ export default function BillingWorkspace({
   }, [cart, cartDiscountPercent])
   const combinedCartDiscountPaise =
     rupeesToPaise(cartDiscount) + percentageDiscountPaise
-  const totals = useMemo(
+  const hasReturn = cart.some((line) => line.lineType === "return")
+  const activeCoupon = !hasReturn && appliedCoupon?.customerId === customer?.id &&
+    appliedCoupon?.businessId === merchant.id ? appliedCoupon : null
+  const manualTotals = useMemo(
     () =>
       calculateBillingTotals(
         cart,
@@ -785,6 +794,14 @@ export default function BillingWorkspace({
       ),
     [cart, combinedCartDiscountPaise, settings, placeOfSupply],
   )
+  const couponDiscountPaise = activeCoupon ? rewardCouponAmount(
+    activeCoupon.coupon, manualTotals.purchaseSubtotalPaise - manualTotals.lineDiscountPaise, manualTotals.cartDiscountPaise,
+  ) : 0
+  const totals = useMemo(() => couponDiscountPaise > 0 ? {
+    ...calculateBillingTotals(cart, combinedCartDiscountPaise + couponDiscountPaise,
+      settings?.stateCode ?? "", placeOfSupply || settings?.stateCode || ""),
+    couponDiscountPaise,
+  } : manualTotals, [cart, combinedCartDiscountPaise, couponDiscountPaise, settings, placeOfSupply, manualTotals])
   const editDiscountPaise = invoiceDiscountMode === "percent"
     ? billingPercentageDiscountPaise(invoiceEditLines, Number(invoiceEditDiscount))
     : rupeesToPaise(invoiceEditDiscount)
@@ -1904,8 +1921,35 @@ export default function BillingWorkspace({
     setCustomPrice("")
   }
 
+  const verifyRewardCode = async () => {
+    if (busy || !rewardCode.trim()) return
+    setBusy(true)
+    setRewardCodeMessage("")
+    try {
+      const result = await apiRequest<{ kind: "ordinary" } | { kind: "coupon"; code: string; coupon: RewardCoupon }>("/billing/verify-claim", {
+        method: "POST",
+        body: JSON.stringify({ businessId: merchant.id, code: rewardCode, customer, lines: cart, cartDiscountPaise: combinedCartDiscountPaise, couponAlreadyApplied: Boolean(appliedCoupon) }),
+      })
+      if (result.kind === "coupon" && customer) {
+        setAppliedCoupon({ code: result.code, coupon: result.coupon, customerId: customer.id, businessId: merchant.id })
+        setRewardCodeMessage("")
+      } else {
+        setRewardCodeMessage("Reward verified and marked used. Bill and payments unchanged.")
+      }
+      setRewardCode("")
+    } catch (error) {
+      setRewardCodeMessage(error instanceof Error ? error.message : "Could not verify the claim code.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const finalizeInvoice = async () => {
     if (payLater && (!canPayLater || remainingPaise <= 0)) return
+    if (appliedCoupon && !couponDiscountPaise) {
+      setRewardCodeMessage("Remove this coupon or restore an eligible sale for the matching customer before saving.")
+      return
+    }
     if (!settings) {
       if (worker) setMessage("Ask the business owner to complete billing setup before you create a bill.")
       else setView("settings")
@@ -1923,8 +1967,10 @@ export default function BillingWorkspace({
         payLater,
         payments: totals.totalPaise === 0 ? [] : upfrontPayments,
         expectedTotalPaise: totals.totalPaise,
+        ...(activeCoupon ? { couponCode: activeCoupon.code, expectedCouponDiscountPaise: couponDiscountPaise } : {}),
       }
-      if (payLater) {
+      const snapshot = JSON.stringify(sale)
+      if (payLater && finalizeAttempt.current?.snapshot !== snapshot) {
         const result = await apiRequest<{ splitPayLaterReady?: boolean; quote: { totalPaise: number } }>("/billing/quote", {
           method: "POST",
           body: JSON.stringify({
@@ -1933,11 +1979,12 @@ export default function BillingWorkspace({
             cartDiscountPaise: sale.cartDiscountPaise,
             placeOfSupplyCode: sale.placeOfSupplyCode,
             payLater: true,
+            customer: sale.customer,
+            couponCode: sale.couponCode,
           }),
         })
         verifyPayLaterQuote(result, sale.expectedTotalPaise)
       }
-      const snapshot = JSON.stringify(sale)
       if (finalizeAttempt.current?.snapshot !== snapshot)
         finalizeAttempt.current = { snapshot, key: crypto.randomUUID() }
       const result = await apiRequest<{
@@ -1948,6 +1995,7 @@ export default function BillingWorkspace({
         body: JSON.stringify({ ...sale, idempotencyKey: finalizeAttempt.current.key }),
       })
       setLastInvoice(result.invoice)
+      setCompletedTotals(totals)
       setCompletedPayments(sale.payments)
       setMessage(
         `${result.invoice.invoiceNumber} created${outstandingAmount(result.invoice) ? ` · ${formatInr(outstandingAmount(result.invoice))} due` : ""}. ${result.pointsAwarded} loyalty points awarded.`,
@@ -1973,6 +2021,9 @@ export default function BillingWorkspace({
     setCart([])
     setCartDiscount("")
     setCartDiscountPercent("")
+    setRewardCode("")
+    setRewardCodeMessage("")
+    setAppliedCoupon(null)
     setCustomer(null)
     setCustomerSelectionSource(null)
     setCustomerQuery("")
@@ -1982,6 +2033,7 @@ export default function BillingWorkspace({
     setCompletedPayments([])
     setReturnMode(false)
     setLastInvoice(null)
+    setCompletedTotals(null)
     setMessage("")
   }
 
@@ -2005,7 +2057,7 @@ export default function BillingWorkspace({
       setSettlementError("")
       setSettlementMode("cash")
       resetInvoiceScanner()
-      setEditingInvoice(edit && !result.invoice.pay_later && result.payments.length === 1 && result.creditNotes.length === 0)
+      setEditingInvoice(edit && !result.invoice.coupon_discount_paise && !result.invoice.pay_later && result.payments.length === 1 && result.creditNotes.length === 0)
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to load invoice.",
@@ -2046,7 +2098,7 @@ export default function BillingWorkspace({
   }
 
   const beginInvoiceEditing = () => {
-    if (!selectedSale?.invoice || selectedSale.invoice.pay_later) return
+    if (!selectedSale?.invoice || selectedSale.invoice.pay_later || selectedSale.invoice.coupon_discount_paise) return
     setInvoiceEditLines(selectedSale.items.map(invoiceItemToCartLine))
     setInvoiceEditDiscount(
       String(Number(selectedSale.invoice.cart_discount_paise ?? 0) / 100 || ""),
@@ -2279,7 +2331,7 @@ export default function BillingWorkspace({
   }
 
   const printReceipt = (width: ThermalReceiptWidth) => {
-    if (!lastInvoice || !settings) return
+    if (!lastInvoice || !settings || !completedTotals) return
     trackPrint("invoice.print", lastInvoice.id)
     openThermalReceipt(
       {
@@ -2291,7 +2343,7 @@ export default function BillingWorkspace({
         placeOfSupplyCode: placeOfSupply || settings.stateCode,
         customerName: lastInvoice.customerName,
         customerPhone: lastInvoice.customerPhone,
-        totals,
+        totals: completedTotals,
         payments: completedPayments,
         pointsAwarded: lastInvoice.pointsAwarded,
         pointsReversed: lastInvoice.pointsReversed,
@@ -2402,6 +2454,8 @@ export default function BillingWorkspace({
                 <span>{lastInvoice.payLater && !lastInvoice.payLaterPaidAt ? "Invoice created · Pay Later" : "Invoice completed"}</span>
                 <strong>{lastInvoice.invoiceNumber}</strong>
                 <b>{formatInr(lastInvoice.totalPaise)}</b>
+                {Boolean(completedTotals?.couponDiscountPaise) &&
+                  <small>Coupon discount · −{formatInr(completedTotals?.couponDiscountPaise ?? 0)}</small>}
                 {outstandingAmount(lastInvoice) > 0 && <small>Pay Later · {formatInr(outstandingAmount(lastInvoice))} due</small>}
                 <small>
                   {lastInvoice.pointsAwarded} loyalty points awarded
@@ -2416,11 +2470,12 @@ export default function BillingWorkspace({
                   <WorkspaceButton
                     secondary
                     onClick={() => {
+                      if (!completedTotals) return
                       trackPrint("invoice.pdf", lastInvoice.id)
                       downloadInvoicePdf({
                         invoice: lastInvoice,
                         settings,
-                        totals,
+                        totals: completedTotals,
                         payments: completedPayments,
                       })
                     }}
@@ -2846,6 +2901,20 @@ export default function BillingWorkspace({
                       </small>
                     )}
                   </div>
+                  <div className="grid gap-2 py-3 text-sm">
+                    <label className="billing-discount">
+                      Reward claim code
+                      <input className="min-h-11 uppercase focus-visible:outline-2 focus-visible:outline-offset-2"
+                        value={rewardCode} maxLength={8} autoComplete="off"
+                        onChange={(event) => setRewardCode(event.target.value)} placeholder="8-character code" />
+                    </label>
+                    <WorkspaceButton secondary disabled={busy || !rewardCode.trim()} onClick={verifyRewardCode}>Verify code</WorkspaceButton>
+                    {appliedCoupon && <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{couponDiscountPaise > 0 ? "Coupon applied. It will be marked used only when the bill is saved." : "Coupon inactive. Select the matching customer and add eligible sale items without returns, or remove the coupon."}</span>
+                      <WorkspaceButton secondary disabled={busy} onClick={() => { setAppliedCoupon(null); setRewardCodeMessage("Coupon removed without redeeming it.") }}>Remove coupon</WorkspaceButton>
+                    </div>}
+                    <p aria-live="polite">{rewardCodeMessage}</p>
+                  </div>
                   <div className="billing-totals">
                     <span>
                       Normal purchase MRP{" "}
@@ -2861,12 +2930,13 @@ export default function BillingWorkspace({
                         <b>-{formatInr(totals.lineDiscountPaise)}</b>
                       </span>
                     )}
-                    {totals.cartDiscountPaise > 0 && (
+                    {manualTotals.cartDiscountPaise > 0 && (
                       <span>
                         Bill discount{" "}
-                        <b>-{formatInr(totals.cartDiscountPaise)}</b>
+                        <b>-{formatInr(manualTotals.cartDiscountPaise)}</b>
                       </span>
                     )}
+                    {couponDiscountPaise > 0 && <span>Coupon discount <b>-{formatInr(couponDiscountPaise)}</b></span>}
                     <span>
                       Taxable <b>{formatInr(totals.taxablePaise)}</b>
                     </span>
@@ -2993,6 +3063,7 @@ export default function BillingWorkspace({
                     disabled={
                       busy ||
                       !cart.length ||
+                      Boolean(appliedCoupon && !couponDiscountPaise) ||
                       (payLater ? !canPayLater || remainingPaise <= 0 : totals.totalPaise !== 0 &&
                         paymentTotal !== Math.abs(totals.totalPaise))
                     }
@@ -4286,6 +4357,12 @@ export default function BillingWorkspace({
                     )}
                   </>
                 )}
+                {!editingInvoice && Number(selectedSale.invoice.coupon_discount_paise) > 0 && <>
+                  {Number(selectedSale.invoice.cart_discount_paise) > Number(selectedSale.invoice.coupon_discount_paise) && (
+                    <span>Bill discount <b>-{formatInr(Number(selectedSale.invoice.cart_discount_paise) - Number(selectedSale.invoice.coupon_discount_paise))}</b></span>
+                  )}
+                  <span>Coupon discount <b>-{formatInr(Number(selectedSale.invoice.coupon_discount_paise))}</b></span>
+                </>}
                 <span>
                   Taxable
                   <b>
@@ -4384,7 +4461,7 @@ export default function BillingWorkspace({
                     secondary
                     disabled={
                       selectedSale.invoice.status !== "paid" ||
-                      selectedSale.invoice.pay_later ||
+                      selectedSale.invoice.pay_later || Boolean(selectedSale.invoice.coupon_discount_paise) ||
                       Number(selectedSale.invoice.return_subtotal_paise) > 0 ||
                       selectedSale.payments.length !== 1 ||
                       selectedSale.creditNotes.length > 0

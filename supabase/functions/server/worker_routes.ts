@@ -16,6 +16,7 @@ const rules = [
   rule("GET", /^\/billing\/customers$/, "billing", "customer.lookup", true),
   rule("POST", /^\/billing\/customers$/, "billing", "customer.add"),
   rule("POST", /^\/billing\/quote$/, "billing", "billing.quote"),
+  rule("POST", /^\/billing\/verify-claim$/, "billing", "reward.verify"),
   rule("GET", /^\/billing\/invoices$/, "billing", "billing.list"),
   rule("GET", /^\/billing\/invoices\/[^/]+$/, "billing", "invoice.open", true),
   rule("POST", /^\/billing\/invoices$/, "billing", "invoice.create"),

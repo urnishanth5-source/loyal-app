@@ -68,6 +68,13 @@ const receipt = (
 })
 
 describe("thermal receipt", () => {
+  it("prints the coupon separately from the manual bill discount", () => {
+    const data = receipt()
+    data.totals.couponDiscountPaise = 2000
+    const html = buildThermalReceiptHtml(data, 58)
+    expect(html).toMatch(/Bill discount<\/span><strong>[^<]*₹30\.00/)
+    expect(html).toMatch(/Coupon discount<\/span><strong>[^<]*₹20\.00/)
+  })
   it("shows money already received and the remaining amount on a split Pay Later bill", () => {
     for (const width of [58, 80] as const) {
       const html = buildThermalReceiptHtml(receipt({

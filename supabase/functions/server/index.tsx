@@ -9,6 +9,7 @@ import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
 import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
+import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -727,6 +728,7 @@ const calculateBillingQuote = (
   rawCartDiscount: unknown,
   sellerStateCode: string,
   placeOfSupplyCode: string,
+  coupon?: ReturnType<typeof readRewardCoupon>,
 ) => {
   if (!Array.isArray(rawLines) || rawLines.length < 1 || rawLines.length > 100)
     throw new Error("Add between 1 and 100 bill items.")
@@ -770,10 +772,15 @@ const calculateBillingQuote = (
     (sum, item) => sum + (item.sign > 0 ? item.netPaise : 0),
     0,
   )
-  const cartDiscountPaise = Math.min(
+  const manualDiscountPaise = Math.min(
     normalizeMoney(rawCartDiscount),
     purchaseNetTotal,
   )
+  if (coupon && bases.some((item) => item.lineType === "return"))
+    throw new Error("Coupons can only be used on bills without returns.")
+  const couponDiscountPaise = coupon ? rewardCouponAmount(coupon, purchaseNetTotal, manualDiscountPaise) : 0
+  if (coupon && couponDiscountPaise <= 0) throw new Error("There is no eligible amount left for this coupon.")
+  const cartDiscountPaise = manualDiscountPaise + couponDiscountPaise
   const allocations = bases.map((item) =>
     item.sign > 0 && purchaseNetTotal
       ? Math.floor(
@@ -856,6 +863,7 @@ const calculateBillingQuote = (
     ),
     lineDiscountPaise: sum("lineDiscountPaise"),
     cartDiscountPaise,
+    couponDiscountPaise,
     taxablePaise: sum("taxablePaise"),
     cgstPaise: sum("cgstPaise"),
     sgstPaise: sum("sgstPaise"),
@@ -2248,6 +2256,15 @@ app.put(`${prefix}/state`, async (c) => {
       const businessId = Number(business?.id)
       if (!Number.isSafeInteger(businessId) || businessId <= 0)
         return c.json({ error: "Business data contains an invalid ID." }, 400)
+      if (Array.isArray(business.rewards)) {
+        try {
+          for (const reward of business.rewards) {
+            if (readRewardCoupon(reward?.coupon)) reward.deliveryEnabled = false
+          }
+        } catch {
+          return c.json({ error: "Enter a valid coupon discount." }, 400)
+        }
+      }
       const existing = await kv.get(`business:${businessId}`)
       if (existing && existing._ownerId !== user.id)
         return c.json(
@@ -3675,14 +3692,18 @@ app.post(`${prefix}/billing/quote`, async (c) => {
       409,
     )
   try {
+    if (body.couponCode && !(await checkRateLimit("billing-coupon-quote", String(businessId), 60, 60_000)))
+      return c.json({ error: "Too many coupon checks. Try again shortly." }, 429)
+    const coupon = body.couponCode ? await checkoutCoupon(body, businessId, businessOwnerId) : null
     const quote = calculateBillingQuote(
       body.lines,
       body.cartDiscountPaise,
       settings.state_code,
       String(body.placeOfSupplyCode || settings.state_code),
+      coupon,
     )
-    const points = body.customerPhone
-      ? Math.floor((quote.totalPaise * Number(settings.points_per_rupee)) / 100)
+    const points = body.customer?.phone || body.customerPhone
+      ? Math.floor((Math.max(0, quote.totalPaise) * Number(settings.points_per_rupee)) / 100)
       : 0
     if (body.payLater === true) {
       const { error } = await adminClient()
@@ -3711,6 +3732,7 @@ const invoiceSummaryResponse = (row: any) => ({
   customerName: row.customer_name ?? undefined,
   customerPhone: row.customer_phone ?? undefined,
   totalPaise: Number(row.total_paise),
+  couponDiscountPaise: Number(row.coupon_discount_paise ?? 0),
   purchaseSubtotalPaise: Number(
     row.purchase_subtotal_paise ?? row.subtotal_paise,
   ),
@@ -4239,14 +4261,29 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       409,
     )
   try {
+    const code = body.couponCode ? normalizedRewardCode(body.couponCode) : ""
+    if (body.couponCode && (!code || !validUuid(body.idempotencyKey))) throw new Error("Verify the coupon again before saving.")
+    if (code) {
+      const existing = await adminClient().from("billing_invoices").select("*")
+        .eq("business_id", businessId).eq("owner_user_id", businessOwnerId).eq("idempotency_key", body.idempotencyKey).maybeSingle()
+      if (existing.error) throw existing.error
+      if (existing.data) {
+        if (existing.data.coupon_claim_code !== code) throw new Error("Coupon does not match the saved invoice.")
+        return c.json({ invoice: invoiceSummaryResponse(existing.data), pointsAwarded: Number(existing.data.points_awarded) })
+      }
+    }
+    const coupon = code ? await checkoutCoupon(body, businessId, businessOwnerId) : null
     const quote = calculateBillingQuote(
       body.lines,
       body.cartDiscountPaise,
       settings.state_code,
       String(body.placeOfSupplyCode || settings.state_code),
+      coupon,
     )
     if (body.expectedTotalPaise !== undefined && quote.totalPaise !== body.expectedTotalPaise)
       return c.json({ code: "BILL_TOTAL_CHANGED", error: `The bill wasn't created. The server calculated ₹${(quote.totalPaise / 100).toFixed(2)}. Review the bill and payment before retrying.` }, 409)
+    if (coupon && body.expectedCouponDiscountPaise !== undefined && body.expectedCouponDiscountPaise !== quote.couponDiscountPaise)
+      return c.json({ error: "The coupon amount changed. Verify the coupon again before saving." }, 409)
     const payments = Array.isArray(body.payments)
       ? body.payments.map((payment: any) => ({
           id: crypto.randomUUID(),
@@ -4337,7 +4374,7 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
       total_paise: line.totalPaise,
     }))
     const { data: result, error } = await adminClient().rpc(
-      payLater ? "perklyn_finalize_split_pay_later_invoice" : "perklyn_finalize_billing_invoice",
+      coupon ? "perklyn_finalize_coupon_invoice" : payLater ? "perklyn_finalize_split_pay_later_invoice" : "perklyn_finalize_billing_invoice",
       {
         p_business_id: businessId,
         p_owner_user_id: businessOwnerId,
@@ -4371,15 +4408,16 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
         p_payments: payments,
         p_membership_key: membershipKey,
         p_activity: activity,
+        ...(coupon ? { p_code: code, p_coupon: coupon, p_discount: quote.couponDiscountPaise, p_pay_later: payLater } : {}),
       },
     )
     if (error) throw error
     const invoice = result.invoice
     if (membership && pointsAwarded > 0 && !result.duplicate) {
-      const customerLogin = await resolveCustomerUser(membership.phone)
-      if (customerLogin)
-        background(
-          dispatchNotification(customerLogin.userId, "customer", {
+      background((async () => {
+        const customerLogin = await resolveCustomerUser(membership.phone)
+        if (customerLogin)
+          await dispatchNotification(customerLogin.userId, "customer", {
             type: "points_changed",
             category: "loyaltyActivity",
             title: `Purchase points from ${business.name}`,
@@ -4391,8 +4429,8 @@ app.post(`${prefix}/billing/invoices`, async (c) => {
               delta: pointsAwarded,
               invoiceId,
             },
-          }),
-        )
+          })
+      })())
     }
     return c.json(
       {
@@ -4710,6 +4748,8 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
   if (invoiceResult.error || !invoiceResult.data)
     return c.json({ error: "Invoice not found." }, 404)
   if (itemsResult.error) throw itemsResult.error
+  if (invoiceResult.data.coupon_claim_code)
+    return c.json({ error: "Coupon invoices cannot be edited. Use a return or credit note to correct the sale." }, 409)
   if (invoiceResult.data.pay_later)
     return c.json({ error: "Pay Later bills cannot be edited." }, 409)
   if (
@@ -5912,7 +5952,7 @@ app.post(`${prefix}/rfid/cards/scan`, async (c) => {
       maskedPhone: maskPhone(card.phone),
       points: Number(membership.points ?? 0),
     },
-    rewards: (business.rewards ?? []).map((reward: any) => ({
+    rewards: (business.rewards ?? []).filter((reward: any) => !reward.coupon).map((reward: any) => ({
       ...reward,
       available: reward.active !== false,
     })),
@@ -6048,7 +6088,7 @@ app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
   const reward = (business.rewards ?? []).find(
     (item: any) => String(item.id) === String(body.rewardId),
   )
-  if (!reward || reward.active === false)
+  if (!reward || reward.active === false || reward.coupon)
     return c.json({ error: "This reward is inactive or unavailable." }, 409)
   const cost = Number(reward.points)
   if (!Number.isInteger(cost) || cost < 1)
@@ -6107,7 +6147,7 @@ app.post(`${prefix}/rfid/transactions/redeem`, async (c) => {
 app.get(`${prefix}/claim-capabilities`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
-  return c.json({ verificationCodes: true, expiresInHours: 24 })
+  return c.json({ verificationCodes: true, discountCoupons: true, expiresInHours: 24 })
 })
 
 app.post(`${prefix}/reward-delivery`, async (c) => {
@@ -6245,6 +6285,28 @@ app.post(`${prefix}/business/:id/reward-deliveries/:requestId/resolve`, async (c
   return c.json({ request })
 })
 
+const normalizedRewardCode = (value: unknown) => {
+  const code = String(value ?? "").trim().toUpperCase()
+  return /^[A-F0-9]{8}$/.test(code) ? code : ""
+}
+const checkoutCoupon = async (body: any, businessId: number, ownerId: string) => {
+  const code = normalizedRewardCode(body.couponCode)
+  const claim = code ? await kv.get(`claim:${code}`) : null
+  if (!claim || Number(claim.businessId) !== businessId || claim.ownerId !== ownerId)
+    throw new Error("This coupon is not valid for this business.")
+  if (claim.status === "verified") throw new Error("This coupon has already been used.")
+  if (claim.status !== "pending" || !(Date.parse(claim.expiresAt) > Date.now())) throw new Error("This coupon has expired.")
+  const coupon = readRewardCoupon(claim.coupon)
+  if (!coupon) throw new Error("This claim is not a discount coupon.")
+  const phone = normalizePhone(String(body.customer?.phone ?? ""))
+  if (!phone || phone !== normalizePhone(String(claim.phone ?? "")))
+    throw new Error("Select the loyalty customer who claimed this coupon.")
+  const membership = await kv.get(`pending:${phone}:${businessId}`)
+  if (membership?.ownerId !== ownerId)
+    throw new Error("The selected loyalty customer is no longer connected to this business.")
+  return coupon
+}
+
 app.post(`${prefix}/claim-reward`, async (c) => {
   const user = await authenticatedUser(c)
   if (!user) return c.json({ error: "Unauthorized" }, 401)
@@ -6256,7 +6318,11 @@ app.post(`${prefix}/claim-reward`, async (c) => {
       { error: "Too many claim attempts. Wait a moment and try again." },
       429,
     )
-  const { businessId, rewardId } = await c.req.json()
+  const body = await c.req.json()
+  const businessId = Number(body.businessId)
+  const rewardId = Number(body.rewardId)
+  if (!Number.isSafeInteger(businessId) || businessId <= 0 || !Number.isSafeInteger(rewardId) || rewardId <= 0)
+    return c.json({ error: "Invalid reward selection." }, 400)
   const membershipKey = `pending:${normalizePhone(profile.phone)}:${businessId}`
   const membership = await kv.get(membershipKey)
   if (!membership)
@@ -6265,18 +6331,18 @@ app.post(`${prefix}/claim-reward`, async (c) => {
   const reward = business?.rewards?.find(
     (item: any) => String(item.id) === String(rewardId),
   )
-  if (!reward)
+  if (!reward || reward.active === false || membership.ownerId !== business._ownerId)
     return c.json({ error: "This reward is no longer available." }, 404)
   const title = String(reward.title)
+  let coupon
+  try { coupon = readRewardCoupon(reward.coupon) }
+  catch { return c.json({ error: "This reward has an invalid coupon configuration." }, 409) }
+  if (coupon && !(await activeBusiness(Number(businessId), "billing")))
+    return c.json({ error: "Coupon checkout is not available for this business." }, 409)
   const points = Number(reward.points)
   if (!Number.isFinite(points) || points <= 0 || membership.points < points)
     return c.json({ error: "You do not have enough points." }, 400)
   const nextMembership = { ...membership, points: membership.points - points, updatedAt: new Date().toISOString() }
-  const { data: updated, error: updateError } = await adminClient().from("kv_store_3a123995")
-    .update({ value: nextMembership }).eq("key", membershipKey).eq("value", JSON.stringify(membership)).select("key").maybeSingle()
-  if (updateError) return c.json({ error: "Unable to update your points. Try again shortly." }, 503)
-  if (!updated) return c.json({ error: "Your points balance changed. Try again." }, 409)
-  membership.points = nextMembership.points
   const claimCode = crypto
     .randomUUID()
     .replace(/-/g, "")
@@ -6295,8 +6361,15 @@ app.post(`${prefix}/claim-reward`, async (c) => {
     status: "pending",
     createdAt: new Date().toISOString(),
     expiresAt,
+    ...(coupon ? { coupon } : {}),
   }
-  await kv.set(`claim:${claimCode}`, claim)
+  const { data: updated, error: updateError } = await adminClient().rpc("perklyn_issue_reward_claim", {
+    p_membership: membershipKey, p_expected: membership, p_updated: nextMembership,
+    p_key: `claim:${claimCode}`, p_claim: claim,
+  })
+  if (updateError) return c.json({ error: "Unable to issue the claim code. Try again shortly." }, 503)
+  if (!updated) return c.json({ error: "Your points balance changed. Try again." }, 409)
+  membership.points = nextMembership.points
   if (membership.ownerId) {
     const ownerState = (await kv.get(`state:${membership.ownerId}`)) ?? {}
     ownerState.customers = (ownerState.customers ?? []).map((customer: any) =>
@@ -6317,7 +6390,9 @@ app.post(`${prefix}/claim-reward`, async (c) => {
       },
       ...(ownerState.activities ?? []),
     ]
-    await kv.set(`state:${membership.ownerId}`, ownerState)
+    await kv.set(`state:${membership.ownerId}`, ownerState).catch(() => {
+      console.error("Unable to refresh owner activity after issuing a reward claim")
+    })
     background(
       dispatchNotification(String(membership.ownerId), "business", {
         type: "reward_claimed",
@@ -6331,7 +6406,37 @@ app.post(`${prefix}/claim-reward`, async (c) => {
       }),
     )
   }
-  return c.json({ balance: membership.points, rewardId, claimCode, expiresAt })
+  return c.json({ balance: membership.points, rewardId, claimCode, expiresAt, coupon })
+})
+
+app.post(`${prefix}/billing/verify-claim`, async (c) => {
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const body = await c.req.json()
+  const id = Number(body.businessId)
+  if (!(await ownedBusiness(id, actor.businessOwnerId, "billing"))) return c.json({ error: billingAccessMessage }, 403)
+  if (!(await checkRateLimit("billing-reward-code", String(id), 30, 60_000)))
+    return c.json({ error: "Too many code checks. Try again shortly." }, 429)
+  const code = normalizedRewardCode(body.code)
+  if (!code) return c.json({ error: "Enter the 8-character claim code." }, 400)
+  const claim = await kv.get(`claim:${code}`)
+  if (!claim || claim.ownerId !== actor.businessOwnerId || Number(claim.businessId) !== id)
+    return c.json({ error: "This claim code is not valid for this business." }, 404)
+  if (claim.status === "verified") return c.json({ error: "This claim code has already been used." }, 409)
+  if (claim.status !== "pending" || !(Date.parse(claim.expiresAt) > Date.now()))
+    return c.json({ error: "This claim code has expired." }, 410)
+  if (claim.coupon) {
+    if (body.couponAlreadyApplied === true)
+      return c.json({ error: "Only one coupon can be applied. Remove the current coupon before verifying another." }, 409)
+    try {
+      const coupon = await checkoutCoupon({ ...body, couponCode: code }, id, actor.businessOwnerId)
+      const quote = calculateBillingQuote(body.lines, body.cartDiscountPaise, "", "", coupon)
+      return c.json({ kind: "coupon", code, coupon, couponDiscountPaise: quote.couponDiscountPaise })
+    } catch (error: any) { return c.json({ error: error.message }, 400) }
+  }
+  const saved = await markOrdinaryClaimVerified(code, claim, actor.businessOwnerId)
+  if (!saved) return c.json({ error: "This claim code has expired or already been used." }, 409)
+  return c.json({ kind: "ordinary" })
 })
 
 app.post(`${prefix}/verify-claim`, async (c) => {
@@ -6361,15 +6466,26 @@ app.post(`${prefix}/verify-claim`, async (c) => {
     )
   if (claim.status === "verified")
     return c.json({ error: "This claim code has already been verified." }, 409)
-  if (new Date(claim.expiresAt).getTime() < Date.now()) {
-    claim.status = "expired"
-    await kv.set(`claim:${normalizedCode}`, claim)
+  if (claim.status !== "pending" || !(Date.parse(claim.expiresAt) > Date.now())) {
     return c.json({ error: "This claim code expired after 24 hours." }, 410)
   }
-  claim.status = "verified"
-  claim.verifiedAt = new Date().toISOString()
-  await kv.set(`claim:${normalizedCode}`, claim)
-  const ownerState = (await kv.get(`state:${user.id}`)) ?? {}
+  if (claim.coupon) return c.json({ error: "Verify this discount coupon in Billing / POS checkout." }, 409)
+  const saved = await markOrdinaryClaimVerified(normalizedCode, claim, user.id)
+  if (!saved) return c.json({ error: "This claim code has expired or already been used." }, 409)
+  return c.json({ claim: saved })
+})
+
+async function markOrdinaryClaimVerified(code: string, claim: any, ownerId: string) {
+  const { data: saved, error } = await adminClient().rpc("perklyn_verify_ordinary_claim", {
+    p_code: code, p_business_id: Number(claim.businessId), p_owner_id: ownerId,
+  })
+  if (error) throw error
+  if (saved) background(recordOrdinaryClaimVerification(saved, ownerId))
+  return saved
+}
+
+async function recordOrdinaryClaimVerification(claim: any, ownerId: string) {
+  const ownerState = (await kv.get(`state:${ownerId}`)) ?? {}
   ownerState.activities = [
     {
       id: Date.now(),
@@ -6383,7 +6499,7 @@ app.post(`${prefix}/verify-claim`, async (c) => {
     },
     ...(ownerState.activities ?? []),
   ]
-  await kv.set(`state:${user.id}`, ownerState)
+  await kv.set(`state:${ownerId}`, ownerState)
   const business = await activeBusiness(Number(claim.businessId))
   const customerLogin = await resolveCustomerUser(claim.phone)
   if (customerLogin) {
@@ -6399,7 +6515,6 @@ app.post(`${prefix}/verify-claim`, async (c) => {
       }),
     )
   }
-  return c.json({ claim })
-})
+}
 
 Deno.serve(app.fetch)

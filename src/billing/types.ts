@@ -104,6 +104,7 @@ export type BillingTotals = {
   returnSubtotalPaise: number
   lineDiscountPaise: number
   cartDiscountPaise: number
+  couponDiscountPaise?: number
   taxablePaise: number
   cgstPaise: number
   sgstPaise: number

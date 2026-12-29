@@ -10,6 +10,7 @@ import {
 import QRCode from "qrcode"
 import { useAppTheme } from "./AppChrome"
 import { apiRequest, checkWorkerAvailability, createWorkerRequest, readBusinessSignInHint, readWorkerToken, rememberBusinessSignIn, setWorkerToken, supabase, workerLogin } from "./supabase"
+import { readRewardCoupon, type RewardCoupon } from "../supabase/functions/server/reward_coupon"
 import { WorkerAccessSettings, WorkerHistory, WorkerLoginForm, WorkerPoints, staffButton, staffInput, staffLabel, staffPrimary, type WorkerLoginDetails, type WorkerSession } from "./WorkerAccess"
 import BillingWorkspace from "./BillingWorkspace"
 import WebsiteControl from "./storefront/WebsiteControl"
@@ -149,6 +150,7 @@ type Reward = {
   points: number
   description: string
   deliveryEnabled?: boolean
+  coupon?: RewardCoupon
   // The existing account-state saver already supports image data under `logo`.
   logo?: string
 }
@@ -162,6 +164,7 @@ type Claim = {
   claimedAt: string
   claimCode?: string
   expiresAt?: string
+  coupon?: RewardCoupon | null
 }
 
 type Activity = {
@@ -5047,6 +5050,9 @@ function BusinessDashboard({
   const [rewardPoints, setRewardPoints] = useState("250")
   const [rewardDescription, setRewardDescription] = useState("")
   const [rewardDeliveryEnabled, setRewardDeliveryEnabled] = useState(false)
+  const [rewardKind, setRewardKind] = useState<"ordinary" | RewardCoupon["type"]>("ordinary")
+  const [rewardDiscount, setRewardDiscount] = useState("")
+  const [rewardDiscountError, setRewardDiscountError] = useState("")
   const [rewardImage, setRewardImage] = useState("")
   const [rewardImageError, setRewardImageError] = useState("")
   const [rewardImageLoading, setRewardImageLoading] = useState(false)
@@ -5445,6 +5451,9 @@ function BusinessDashboard({
     setRewardPoints("250")
     setRewardDescription("")
     setRewardDeliveryEnabled(false)
+    setRewardKind("ordinary")
+    setRewardDiscount("")
+    setRewardDiscountError("")
     clearRewardImage()
   }
   const clearRewardImage = () => {
@@ -5474,11 +5483,23 @@ function BusinessDashboard({
     setRewardPoints(String(reward.points))
     setRewardDescription(reward.description)
     setRewardDeliveryEnabled(reward.deliveryEnabled === true)
+    setRewardKind(reward.coupon?.type ?? "ordinary")
+    setRewardDiscount(reward.coupon ? String(reward.coupon.value / 100) : "")
+    setRewardDiscountError("")
     setRewardImage(reward.logo ?? "")
   }
   const saveReward = (event: FormEvent) => {
     event.preventDefault()
     if (rewardImageLoading) return
+    let coupon: RewardCoupon | null = null
+    setRewardDiscountError("")
+    try {
+      if (rewardKind !== "ordinary")
+        coupon = readRewardCoupon({ type: rewardKind, value: Math.round(Number(rewardDiscount) * 100) })
+    } catch {
+      setRewardDiscountError("Enter a discount within the allowed range.")
+      return
+    }
     const otherImageLength = businesses.reduce((total, business) => total +
       business.rewards.reduce((subtotal, reward) =>
         subtotal + (business.id === merchant.id && reward.id === editingRewardId ? 0 : reward.logo?.length ?? 0), 0), 0)
@@ -5491,7 +5512,8 @@ function BusinessDashboard({
       title: rewardTitle.trim(),
       points: Number(rewardPoints),
       description: rewardDescription.trim(),
-      deliveryEnabled: rewardDeliveryEnabled,
+      deliveryEnabled: !coupon && rewardDeliveryEnabled,
+      ...(coupon ? { coupon } : {}),
       ...(rewardImage ? { logo: rewardImage } : {}),
     }
     setBusinesses((items) =>
@@ -6389,6 +6411,7 @@ function BusinessDashboard({
                       <small>
                         {reward.points} points · {reward.description}
                       </small>
+                      {reward.coupon && <small>{reward.coupon.type === "percent" ? `${reward.coupon.value / 100}% off` : `₹${reward.coupon.value / 100} off`} · POS coupon</small>}
                     </div>
                     <button onClick={() => editReward(reward)}>Edit</button>
                   </div>
@@ -6419,6 +6442,22 @@ function BusinessDashboard({
                     onChange={(event) => setRewardPoints(event.target.value)}
                   />
                 </label>
+                <label className="field-label mt-4">
+                  Reward type
+                  <select className="field min-h-11" value={rewardKind}
+                    onChange={(event) => { setRewardKind(event.target.value as typeof rewardKind); setRewardDiscount(""); setRewardDiscountError("") }}>
+                    <option value="ordinary">Regular reward</option>
+                    <option value="percent">Percentage discount coupon</option>
+                    <option value="fixed">Fixed rupee discount coupon</option>
+                  </select>
+                </label>
+                {rewardKind !== "ordinary" && <label className="field-label mt-4">
+                  Discount {rewardKind === "percent" ? "(%)" : "(₹)"}
+                  <input required type="number" className="field min-h-11" min="0.01" step="0.01"
+                    max={rewardKind === "percent" ? 100 : 1000000} value={rewardDiscount}
+                    onChange={(event) => { setRewardDiscount(event.target.value); setRewardDiscountError("") }} />
+                  {rewardDiscountError && <span role="alert">{rewardDiscountError}</span>}
+                </label>}
                 <label className="field-label mt-4">
                   Description
                   <textarea
@@ -6451,11 +6490,11 @@ function BusinessDashboard({
                   )}
                   {rewardImageError && <p role="alert" className="mt-2 text-sm text-[#81203c]">{rewardImageError}</p>}
                 </div>
-                <label className="mt-4 flex min-h-11 items-center gap-3 rounded-xl border border-[#d9c7e7] bg-white px-3 py-2 text-sm font-semibold text-[#45206f]">
+                {rewardKind === "ordinary" && <label className="mt-4 flex min-h-11 items-center gap-3 rounded-xl border border-[#d9c7e7] bg-white px-3 py-2 text-sm font-semibold text-[#45206f]">
                   <input type="checkbox" className="size-5 shrink-0 accent-[#512779] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#512779]"
                     checked={rewardDeliveryEnabled} onChange={(event) => setRewardDeliveryEnabled(event.target.checked)} />
                   Allow delivery for this reward
-                </label>
+                </label>}
                 <div className="mt-5 flex gap-2">
                   {editingRewardId && (
                     <Button variant="secondary" onClick={resetRewardForm}>
@@ -7285,11 +7324,14 @@ function CustomerDashboard({
     const businessId = selected.id
     setClaimingRewardId(reward.id)
     try {
-      await apiRequest<{ verificationCodes: true }>("/claim-capabilities")
+      const capabilities = await apiRequest<{ verificationCodes: true; discountCoupons?: boolean }>("/claim-capabilities")
+      if (reward.coupon && !capabilities.discountCoupons)
+        throw new Error("Coupon checkout is not available yet. No points were deducted.")
       const result = await apiRequest<{
         balance: number
         claimCode: string
         expiresAt: string
+        coupon?: RewardCoupon | null
       }>("/claim-reward", {
         method: "POST",
         body: JSON.stringify({
@@ -7312,6 +7354,7 @@ function CustomerDashboard({
           }).format(new Date()),
           claimCode: result.claimCode,
           expiresAt: result.expiresAt,
+          coupon: result.coupon,
         },
         ...items,
       ])
@@ -7342,7 +7385,7 @@ function CustomerDashboard({
         business ? { ...business, points: result.balance } : business,
       )
       setClaimMessage(
-        `${reward.title} is ready. Show code ${result.claimCode} to staff in store within 24 hours. ${reward.points} points were deducted.`,
+        `${reward.title} is ready. Show code ${result.claimCode} ${result.coupon ? "at checkout" : "to staff in store"} within 24 hours. ${reward.points} points were deducted.`,
       )
     } catch (error) {
       setClaimMessage(
@@ -7662,6 +7705,7 @@ function CustomerDashboard({
                       <div>
                         <b>{reward.title}</b>
                         <p>{reward.description}</p>
+                        {reward.coupon && <p>{reward.coupon.type === "percent" ? `${reward.coupon.value / 100}% off` : `₹${reward.coupon.value / 100} off`} at checkout</p>}
                         <small>{reward.points} points</small>
                       </div>
                       <div className="col-span-full flex flex-wrap justify-end gap-2 md:col-auto">
@@ -7669,7 +7713,7 @@ function CustomerDashboard({
                           disabled={locked || claimingRewardId !== null} onClick={() => claimReward(reward)}>
                           {locked ? "More points needed" : claimingRewardId === reward.id ? <InlineLoading label="Creating code" /> : "Claim at store"}
                         </button>
-                        {reward.deliveryEnabled === true && <button type="button"
+                        {!reward.coupon && reward.deliveryEnabled === true && <button type="button"
                           className="!min-h-11 !text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126047]"
                           disabled={locked || claimingRewardId !== null}
                           onClick={() => { setClaimMessage(""); setDeliveryReward({ businessId: selected.id, reward }) }}>

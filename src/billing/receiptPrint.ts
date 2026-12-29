@@ -114,8 +114,11 @@ export function buildThermalReceiptHtml(
     data.totals.lineDiscountPaise
       ? moneyRow("Item discount", -data.totals.lineDiscountPaise)
       : "",
-    data.totals.cartDiscountPaise
-      ? moneyRow("Bill discount", -data.totals.cartDiscountPaise)
+    data.totals.cartDiscountPaise > (data.totals.couponDiscountPaise ?? 0)
+      ? moneyRow("Bill discount", -(data.totals.cartDiscountPaise - (data.totals.couponDiscountPaise ?? 0)))
+      : "",
+    data.totals.couponDiscountPaise
+      ? moneyRow("Coupon discount", -data.totals.couponDiscountPaise)
       : "",
     moneyRow("Taxable amount", data.totals.taxablePaise),
     data.totals.cgstPaise ? moneyRow("CGST", data.totals.cgstPaise) : "",
