@@ -3,16 +3,19 @@ import {
   ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react"
+import { flushSync } from "react-dom"
 
 type Consent = "accepted" | "essential" | null
 type Theme = "light" | "dark"
 
 const ThemeContext = createContext<{
   theme: Theme
-  setTheme: (theme: Theme) => void
+  toggleTheme: (control: HTMLButtonElement) => void
 } | null>(null)
 
 export const useAppTheme = () => {
@@ -54,6 +57,49 @@ export default function AppChrome({ children }: { children: ReactNode }) {
     if (stored === "dark" || stored === "light") return stored
     return "light"
   })
+  const changingTheme = useRef(false)
+  const toggleTheme = (control: HTMLButtonElement) => {
+    if (changingTheme.current) return
+    const next = theme === "dark" ? "light" : "dark"
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTheme(next)
+      return
+    }
+    if (!document.startViewTransition) {
+      setTheme(next)
+      control.animate?.(
+        [{ boxShadow: "0 0 0 0 rgb(145 145 145 / 75%)" }, { boxShadow: "0 0 0 20px rgb(145 145 145 / 0%)" }],
+        { duration: 340, easing: "ease-out" },
+      )
+      return
+    }
+
+    const root = document.documentElement
+    const rect = control.getBoundingClientRect()
+    const x = Math.min(window.innerWidth, Math.max(0, rect.left + rect.width / 2))
+    const y = Math.min(window.innerHeight, Math.max(0, rect.top + rect.height / 2))
+    const radius = Math.ceil(Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y)))
+    changingTheme.current = true
+    root.style.setProperty("--theme-reveal-origin", `${x}px ${y}px`)
+    root.style.setProperty("--theme-reveal-radius", `${radius}px`)
+    root.classList.add("theme-revealing")
+    const cleanUp = () => {
+      root.classList.remove("theme-revealing")
+      root.style.removeProperty("--theme-reveal-origin")
+      root.style.removeProperty("--theme-reveal-radius")
+      changingTheme.current = false
+    }
+    try {
+      const transition = document.startViewTransition(() => {
+        flushSync(() => setTheme(next))
+      })
+      void transition.ready.catch(() => { /* The preference still changes if the reveal is skipped. */ })
+      void transition.finished.then(cleanUp, cleanUp)
+    } catch {
+      cleanUp()
+      setTheme(next)
+    }
+  }
   const [consent, setConsent] = useState<Consent>(() => {
     const stored = readStoredValue(consentKey)
     return stored === "accepted" || stored === "essential" ? stored : null
@@ -86,14 +132,14 @@ export default function AppChrome({ children }: { children: ReactNode }) {
         }).format(modified)
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
     document.documentElement.style.colorScheme = theme
     writeStoredValue(themeKey, theme)
     const themeColor = document.querySelector<HTMLMetaElement>(
       'meta[name="theme-color"]',
     )
-    themeColor?.setAttribute("content", theme === "dark" ? "#160824" : "#f8f3ff")
+    themeColor?.setAttribute("content", theme === "dark" ? "#000000" : "#f8f3ff")
   }, [theme])
 
   useEffect(() => {
@@ -137,7 +183,7 @@ export default function AppChrome({ children }: { children: ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme }}>
+    <ThemeContext.Provider value={{ theme, toggleTheme }}>
       <div
         className="scroll-progress"
         style={{ transform: `scaleX(${scrollProgress / 100})` }}
@@ -148,10 +194,9 @@ export default function AppChrome({ children }: { children: ReactNode }) {
         <button
           type="button"
           className="theme-toggle"
-          onClick={() =>
-            setTheme((current) => (current === "dark" ? "light" : "dark"))
-          }
-          aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}
+          onClick={(event) => toggleTheme(event.currentTarget)}
+          aria-label="Dark mode"
+          aria-pressed={theme === "dark"}
           title={`Use ${theme === "dark" ? "light" : "dark"} mode`}
         >
           {theme === "dark" ? (
