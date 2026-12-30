@@ -1,2 +1,9 @@
+project_id = "perklyn-main-sandbox-pilot"
+
 [functions.make-server-3a123995]
 entrypoint = "./functions/server/index.tsx"
+verify_jwt = true
+
+[functions.cashfree-webhook]
+entrypoint = "./functions/cashfree-webhook/index.ts"
+verify_jwt = false

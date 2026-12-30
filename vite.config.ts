@@ -8,7 +8,7 @@ import siteConfiguration from './.figma/make/site.json'
 import vercelConfiguration from './vercel.json'
 import { requireStagingAnonKey, STAGING_KEY_NAME, STAGING_OUTPUT, stagingVercelOutput } from './staging/build_config'
 
-const staticPaths = ['/admin', '/download', '/dowload', '/organization', '/delete-account-request']
+const staticPaths = ['/pricing', '/admin', '/download', '/dowload', '/organization', '/delete-account-request']
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {

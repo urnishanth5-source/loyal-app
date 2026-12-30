@@ -27,10 +27,10 @@ export function stagingVercelOutput(existingHeaders: Record<string, string>, spa
   const headers = {
     ...existingHeaders,
     "Content-Security-Policy": [
-      "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "default-src 'self'", "script-src 'self' https://sdk.cashfree.com", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' data: https://fonts.gstatic.com", `img-src 'self' data: blob: ${STAGING_SUPABASE_URL}`,
-      `connect-src 'self' ${STAGING_SUPABASE_URL} ${stageSocket}`, "worker-src 'self' blob:", "media-src 'self' blob:",
-      "object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'", "form-action 'self'", "upgrade-insecure-requests",
+      `connect-src 'self' ${STAGING_SUPABASE_URL} ${stageSocket} https://sandbox.cashfree.com https://sdk.cashfree.com`, "worker-src 'self' blob:", "media-src 'self' blob:",
+      "frame-src https://sdk.cashfree.com https://sandbox.cashfree.com https://payments-test.cashfree.com", "object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'", "form-action 'self'", "upgrade-insecure-requests",
     ].join("; "),
     "X-Robots-Tag": "noindex, nofollow, noarchive",
   }

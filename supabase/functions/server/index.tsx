@@ -3,8 +3,7 @@ import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
-import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
-import { registerDodoRoutes } from "./dodo_routes.ts"
+import { checkoutEnabled, registerCashfreeRoutes } from "./cashfree_billing.ts"
 import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
 import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
@@ -164,10 +163,14 @@ const subscriptionResponse = (access: any) => {
     cancelAtPeriodEnd: Boolean(subscription?.cancel_at_period_end),
     accessOverride: subscription?.access_override ?? "none",
     pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
-    hasDodoBilling: Boolean(subscription?.dodo_customer_id && subscription?.dodo_mode === dodoMode()),
+    hasCashfreeBilling: Boolean(subscription?.cashfree_billing),
+    legacyBilling: Boolean(subscription?.dodo_subscription_id || subscription?.razorpay_subscription_id),
     ...(subscription?.cashfree_sandbox ? { cashfreeSandbox: true } : {}),
-    canStartCheckout: Boolean(subscription?.payment_required && !subscription.cashfree_sandbox && !["active", "authenticated", "cancel_at_period_end"].includes(subscription.status)
-      && (!subscription.dodo_subscription_id || ["cancelled", "completed"].includes(subscription.status))),
+    canStartCheckout: Boolean(checkoutEnabled() && subscription?.payment_required && !subscription.cashfree_sandbox
+      && !subscription.dodo_subscription_id && !subscription.razorpay_subscription_id
+      && !(subscription.cashfree_billing && subscription.interval === "monthly" && !subscription.cancel_at_period_end)
+      && (!subscription.current_period_end || Date.parse(subscription.current_period_end) <= Date.now())
+      && subscription.access_override !== "force_restricted"),
   }
 }
 
@@ -997,7 +1000,7 @@ app.use(
 )
 app.use("*", async (c, next) => {
   const origin = c.req.header("Origin")
-  if (origin && !isAllowedOrigin(origin))
+  if (origin && !isAllowedOrigin(origin) && c.req.path !== `${prefix}/payments/cashfree/return`)
     return c.json({ error: "Origin is not allowed." }, 403)
   const contentLength = Number(c.req.header("Content-Length") || 0)
   if (!Number.isFinite(contentLength) || contentLength > 1_500_000)
@@ -1191,7 +1194,7 @@ const loadPublishedTiers = async () => {
       .from("subscription_tier_prices")
       .select("*")
       .is("retired_at", null),
-    enabled ? adminClient().from("dodo_subscription_products").select("tier_price_id").eq("mode", dodoMode()) : { data: [] },
+    Promise.resolve({ data: [] }),
   ])
   if (tierResult.error) {
     if (
@@ -1202,8 +1205,7 @@ const loadPublishedTiers = async () => {
     throw tierResult.error
   }
   if (priceResult.error) throw priceResult.error
-  const mapped = new Set((mappingResult.data ?? []).map((row: any) => row.tier_price_id))
-  const prices = (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))
+  const prices = enabled ? (priceResult.data ?? []).filter((row: any) => Date.parse(row.published_at) <= Date.now()) : []
   return (tierResult.data ?? []).flatMap((tier: any) => {
     const plan = readPlanSettings(tier)
     if (!plan) return []
@@ -1562,21 +1564,6 @@ app.get(`${prefix}/subscription/me`, async (c) => {
     const access = businessId ? await effectiveSubscriptionAccess(businessId) : resolveSubscriptionAccess(null)
     return c.json({ subscription: subscriptionResponse(access) })
   }
-  if (businessId && subscription.dodo_subscription_id && subscription.dodo_mode === dodoMode() &&
-    (Date.parse(subscription.current_period_end ?? "") <= Date.now() ||
-      ["past_due", "halted"].includes(subscription.status)) &&
-    await checkRateLimit("dodo-renewal-refresh", user.id, 4, 60_000)) {
-    try {
-      const checkedAt = new Date().toISOString()
-      const remote = await dodoRequest(`/subscriptions/${encodeURIComponent(subscription.dodo_subscription_id)}`)
-      if (remote.subscription_id === subscription.dodo_subscription_id) {
-        await dodoSubscriptions(adminClient).apply(remote, checkedAt)
-        subscription = await ownerSubscription(user.id, businessId) ?? subscription
-      }
-    } catch {
-      // The verified paid-through date and grace period still govern local access.
-    }
-  }
   const access = businessId
     ? await effectiveSubscriptionAccess(businessId)
     : {
@@ -1588,9 +1575,16 @@ app.get(`${prefix}/subscription/me`, async (c) => {
           ? safeEntitlements(subscription.subscription_tiers?.entitlements)
           : allSubscriptionCapabilities,
       }
+  const { data: cashfreeAttempts, error: cashfreeError } = await adminClient().from("cashfree_checkout_attempts")
+    .select("id,kind,status").eq("business_subscription_id", subscription.id).neq("status", "closed")
+    .order("created_at", { ascending: false }).limit(1)
+  if (cashfreeError) throw cashfreeError
+  const cashfreeAttempt = cashfreeAttempts?.[0]
   return c.json({
     subscription: {
       ...subscriptionResponse(access),
+      cashfreeCheckoutId: cashfreeAttempt?.status === "pending" ? cashfreeAttempt.id : null,
+      cashfreeMandate: cashfreeAttempt?.kind === "subscription",
       tierId: subscription.tier_id,
       tierPriceId: subscription.tier_price_id,
       amountPaise: Number(
@@ -1602,7 +1596,7 @@ app.get(`${prefix}/subscription/me`, async (c) => {
   })
 })
 
-registerDodoRoutes(app, prefix, {
+registerCashfreeRoutes(app, prefix, {
   adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
   effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
   normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
@@ -1860,8 +1854,7 @@ app.post(`${prefix}/login`, async (c) => {
     const businesses = Array.isArray(state?.businesses) ? state.businesses : []
     if (businesses.length > 0) {
       const access = await partitionBusinessAccess(businesses)
-      if (access.active.length === 0 &&
-        !access.restricted.some((business) => business.subscription.cashfreeSandbox && business.subscription.accessOverride !== "force_restricted"))
+      if (access.active.length === 0 && access.restricted.length === 0)
         return c.json(
           {
             error: `Business ID ${access.paused.map((business: any) => business.id).join(", ")} is paused. Please contact Perklyn support.`,

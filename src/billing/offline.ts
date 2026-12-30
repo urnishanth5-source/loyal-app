@@ -15,6 +15,9 @@ const OPERATIONS = "operations"
 const ACCOUNT_SHELLS = "account-shells"
 
 export type OfflineInvoice = BillingInvoiceSummary & {
+  occurredAt?: string
+  provisionalReference?: string
+  syncStatus?: "pending" | "synced" | "conflict" | "failed"
   businessId: number
   lines: CartLine[]
   payments: BillingPayment[]
@@ -274,7 +277,7 @@ const applyCanonicalResult = async (
         ? {
             ...invoice,
             ...result.invoice,
-            occurredAt: result.invoice.occurredAt ?? invoice.occurredAt,
+            occurredAt: result.invoice.createdAt ?? invoice.occurredAt,
             provisionalReference: invoice.provisionalReference,
             syncStatus: "synced",
           }
@@ -311,7 +314,7 @@ export async function syncBillingOperations(
       const next: BillingOperation = {
         ...syncing,
         status:
-          apiError?.network || apiError?.status >= 500
+          apiError?.network || (apiError?.status ?? 0) >= 500
             ? "pending"
             : apiError?.status === 409
               ? "conflict"

@@ -22,6 +22,7 @@ import { deliveryStatusLabel, RewardDeliveryForm, RewardDeliveryInbox, type Deli
 import AccountsWorkspace from "./billing/AccountsWorkspace"
 import { billingIntervals, catalogInterval, catalogPlan, planFeatures, subscriptionCatalog, type BillingInterval, type PlanSettings } from "../supabase/functions/server/subscription_catalog"
 import BusinessSupport from "./BusinessSupport"
+import { openCashfreeCheckout, type CashfreeCheckout } from "./cashfreeCheckout"
 import { countryCallingCodes } from "./countryCallingCodes"
 import {
   currentDeviceIsSubscribed,
@@ -76,13 +77,12 @@ const requestedPlan = () => {
 const inrTiers = (tiers: SubscriptionTier[]) => tiers
   .map((tier) => ({ ...tier, prices: tier.prices.filter((price) => price.currency === "INR") }))
   .filter((tier) => tier.prices.length > 0)
-type DodoCheckout = { attemptId: string; checkoutUrl: string }
-const paidSignupKey = "perklyn-dodo-signup-token"
-const businessCheckoutKey = (id: number) => `perklyn-dodo-business-${id}`
-const dodoReturnFlow = () => new URLSearchParams(window.location.search).get("dodo_return")
-const clearDodoReturn = () => {
+const paidSignupKey = "perklyn-cashfree-signup-token"
+const businessCheckoutKey = (id: number) => `perklyn-cashfree-business-${id}`
+const cashfreeReturnFlow = () => new URLSearchParams(window.location.search).get("cashfree_return")
+const clearCashfreeReturn = () => {
   const url = new URL(window.location.href)
-  url.searchParams.delete("dodo_return")
+  url.searchParams.delete("cashfree_return")
   for (const key of ["payment_id", "subscription_id", "status", "session_id"]) url.searchParams.delete(key)
   window.history.replaceState(window.history.state, "", url)
 }
@@ -121,7 +121,10 @@ type BusinessSubscription = {
   currency?: string
   tierPriceId?: string
   accessOverride?: string
-  hasDodoBilling?: boolean
+  hasCashfreeBilling?: boolean
+  cashfreeCheckoutId?: string | null
+  cashfreeMandate?: boolean
+  legacyBilling?: boolean
   canStartCheckout?: boolean
 }
 
@@ -577,7 +580,7 @@ function PricingPage() {
             )
           })}
         </div>
-        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in Indian rupees. Any applicable tax is shown before payment. Subscriptions renew automatically until cancelled.</p>
+        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in Indian rupees. Monthly plans renew automatically until cancelled. Annual plans are a single payment for one year. This checkout uses Cashfree Sandbox.</p>
       </main>
     </div>
   )
@@ -1328,8 +1331,8 @@ function SignIn({
   ) => Promise<{ ok: boolean; message?: string }>
 }) {
   const [workerBusinessId, setWorkerBusinessId] = useState(() => (new URLSearchParams(location.search).get("businessId") ?? readBusinessSignInHint()).replace(/\D/g, "").slice(0, 16))
-  const [role, setRole] = useState<Role | null>(() => dodoReturnFlow() === "signup" || requestedPlan() || workerBusinessId ? "business" : null)
-  const [businessRole, setBusinessRole] = useState<"owner" | "worker" | null>(() => dodoReturnFlow() === "signup" || requestedPlan() ? "owner" : null)
+  const [role, setRole] = useState<Role | null>(() => cashfreeReturnFlow() === "signup" || sessionStorage.getItem(paidSignupKey) || requestedPlan() || workerBusinessId ? "business" : null)
+  const [businessRole, setBusinessRole] = useState<"owner" | "worker" | null>(() => cashfreeReturnFlow() === "signup" || sessionStorage.getItem(paidSignupKey) || requestedPlan() ? "owner" : null)
   const [workerAvailability, setWorkerAvailability] = useState<{ id: string; status: "enabled" | "disabled" | "error" } | null>(null)
   const [submittedBusiness, setSubmittedBusiness] = useState<{ id: string } | null>(null)
   const workerStatus = submittedBusiness && workerAvailability?.id === submittedBusiness.id ? workerAvailability.status : null
@@ -1357,7 +1360,7 @@ function SignIn({
     void check()
     return () => controller.abort()
   }, [role, businessRole, submittedBusiness])
-  const [showSignup, setShowSignup] = useState(() => dodoReturnFlow() === "signup" || Boolean(requestedPlan()))
+  const [showSignup, setShowSignup] = useState(() => cashfreeReturnFlow() === "signup" || Boolean(sessionStorage.getItem(paidSignupKey)) || Boolean(requestedPlan()))
   const [showRecovery, setShowRecovery] = useState(false)
   const [authorizationCode, setAuthorizationCode] = useState("")
   const [authorizationError, setAuthorizationError] = useState("")
@@ -1428,18 +1431,18 @@ function SignIn({
       })
       .finally(() => setTiersLoading(false))
   }, [role, showSignup])
-  const [pendingDodoUrl, setPendingDodoUrl] = useState("")
-  const [checkingDodo, setCheckingDodo] = useState(false)
-  const [hasPendingDodo, setHasPendingDodo] = useState(() => Boolean(sessionStorage.getItem(paidSignupKey)))
+  const [pendingCashfreeCheckout, setPendingCashfreeCheckout] = useState<CashfreeCheckout | null>(null)
+  const [checkingCashfree, setCheckingCashfree] = useState(false)
+  const [hasPendingCashfree, setHasPendingCashfree] = useState(() => Boolean(sessionStorage.getItem(paidSignupKey)))
   const refreshSignup = async () => {
     const token = sessionStorage.getItem(paidSignupKey)
     if (!token) return false
-    setCheckingDodo(true)
+    setCheckingCashfree(true)
     try {
       const pending = await apiRequest<{
-        status: string; checkoutUrl?: string; ownerName?: string; businessName?: string; email?: string; phone?: string
+        status: string; checkout?: CashfreeCheckout; mandateActive?: boolean; ownerName?: string; businessName?: string; email?: string; phone?: string
       }>("/business-signup/status", { method: "POST", body: JSON.stringify({ token }) })
-      setPendingDodoUrl(pending.checkoutUrl ?? "")
+      setPendingCashfreeCheckout(pending.mandateActive ? null : pending.checkout ?? null)
       if (pending.status === "paid") {
         setAccountName(pending.ownerName ?? "")
         setBusinessName(pending.businessName ?? "")
@@ -1450,23 +1453,23 @@ function SignIn({
         setAuthMessage("Payment confirmed. Set or re-enter your password to finish creating the account.")
       } else if (pending.status === "failed" || pending.status === "consumed") {
         sessionStorage.removeItem(paidSignupKey)
-        setHasPendingDodo(false)
+        setHasPendingCashfree(false)
         setAuthMessage(pending.status === "failed" ? "The checkout is closed. You can start a new one." : "This signup is complete. Sign in to continue.")
       } else {
-        setAuthMessage(pending.status === "retry_payment"
-          ? "Payment didn’t go through. Resume the existing Dodo checkout to try again."
-          : "Dodo hasn't confirmed payment yet. Check the status again or return to your existing checkout.")
+        setAuthMessage(pending.mandateActive ? "AutoPay is approved. Your first monthly debit is scheduled about 48 hours after checkout creation. Account setup unlocks after that payment succeeds. Keep this tab to check the status. A refundable ₹1 authorization is not the plan payment." : pending.status === "retry_payment"
+          ? "Payment didn’t go through. Resume the existing Cashfree checkout to try again."
+          : "Cashfree hasn't confirmed payment yet. Check the status again or return to your existing checkout.")
         return pending.status !== "retry_payment"
       }
       return false
     } catch (error) {
       setAuthMessage(error instanceof Error ? error.message : "Unable to check payment. If you already paid, do not pay again; contact support with your receipt.")
       return false
-    } finally { setCheckingDodo(false) }
+    } finally { setCheckingCashfree(false) }
   }
   useEffect(() => {
-    if (dodoReturnFlow() === "signup" && !sessionStorage.getItem(paidSignupKey))
-      setAuthMessage("This tab cannot find your checkout. If you paid, contact support with your Dodo receipt before paying again.")
+    if (cashfreeReturnFlow() === "signup" && !sessionStorage.getItem(paidSignupKey))
+      setAuthMessage("This tab cannot find your checkout. If you paid, contact support with your Cashfree receipt before paying again.")
   }, [])
   useEffect(() => {
     if (role !== "business" || !showSignup || !sessionStorage.getItem(paidSignupKey)) return
@@ -1533,8 +1536,8 @@ function SignIn({
             }),
           })
           sessionStorage.removeItem(paidSignupKey)
-          setHasPendingDodo(false)
-          clearDodoReturn()
+          setHasPendingCashfree(false)
+          clearCashfreeReturn()
           setPaidSignupResumeToken("")
           const result = await onEnter(role, false, {
             name: accountName.trim(),
@@ -1550,19 +1553,24 @@ function SignIn({
             )
           return
         }
-        if (hasPendingDodo) {
+        if (hasPendingCashfree) {
           await refreshSignup()
           return
         }
         if (!selectedTierPriceId)
           throw new Error("Choose a business plan.")
-        const checkout = await apiRequest<DodoCheckout & { token: string }>("/business-signup/preflight", {
+        const token = sessionStorage.getItem(paidSignupKey) ?? `${crypto.randomUUID()}${crypto.randomUUID()}`
+        sessionStorage.setItem(paidSignupKey, token)
+        const checkout = await apiRequest<CashfreeCheckout & { token: string }>("/business-signup/preflight", {
           method: "POST",
-          body: JSON.stringify({ name: accountName.trim(), businessName: businessName.trim(), phone,
+          body: JSON.stringify({ token, name: accountName.trim(), businessName: businessName.trim(), phone,
             email: email.trim(), tierPriceId: selectedTierPriceId }),
         })
         sessionStorage.setItem(paidSignupKey, checkout.token)
-        window.location.assign(checkout.checkoutUrl)
+        setHasPendingCashfree(true)
+        setPendingCashfreeCheckout(checkout)
+        await openCashfreeCheckout(checkout)
+        await refreshSignup()
         return
       }
       const result = await onEnter(role, showSignup, {
@@ -2119,17 +2127,17 @@ function SignIn({
                     <a className="inline-flex min-h-11 items-center self-start rounded text-sm font-bold text-[#662392] underline underline-offset-4 focus-visible:outline-2" href="/pricing">Compare business plans</a>
                     {signupMethod === "subscription" && (
                       <p className="subscription-signup-note">
-                        Secure checkout by Dodo Payments. Any applicable tax is shown before payment.
+                        Cashfree Sandbox checkout. Monthly plans renew automatically; annual plans cover one year. Monthly access starts after the first successful debit, scheduled about 48 hours after setup.
                       </p>
                     )}
-                    {hasPendingDodo && !paidSignupResumeToken && (
+                    {hasPendingCashfree && !paidSignupResumeToken && (
                       <div className="grid gap-2">
-                        <Button type="button" variant="secondary" disabled={checkingDodo} onClick={() => void refreshSignup()}>
-                          {checkingDodo ? "Checking payment…" : "Check payment status"}
+                        <Button type="button" variant="secondary" disabled={checkingCashfree} onClick={() => void refreshSignup()}>
+                          {checkingCashfree ? "Checking payment…" : "Check payment status"}
                         </Button>
-                        {pendingDodoUrl && (
-                          <Button type="button" variant="secondary" onClick={() => window.location.assign(pendingDodoUrl)}>
-                            Resume Dodo checkout
+                        {pendingCashfreeCheckout && (
+                          <Button type="button" variant="secondary" onClick={() => void openCashfreeCheckout(pendingCashfreeCheckout).then(refreshSignup).catch((error) => setAuthMessage(error.message))}>
+                            Resume Cashfree checkout
                           </Button>
                         )}
                       </div>
@@ -2267,7 +2275,7 @@ function SignIn({
                   </div>
                 )}
                 <Button
-                  disabled={submitting || (needsEmailCode && emailCodeSending) || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingDodo && !paidSignupResumeToken)}
+                  disabled={submitting || (needsEmailCode && emailCodeSending) || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingCashfree && !paidSignupResumeToken)}
                   type="submit"
                   className={`w-full justify-center py-4 ${
                     showSignup ? "" : "auth-signin-button"
@@ -2278,7 +2286,7 @@ function SignIn({
                     : showSignup
                       ? role === "business" &&
                         signupMethod === "subscription"
-                        ? paidSignupResumeToken ? "Finish creating account" : "Continue to Dodo Payments"
+                        ? paidSignupResumeToken ? "Finish creating account" : "Continue to Cashfree Payments"
                         : `Create ${role} account`
                       : `Sign in as ${role}`}{" "}
                   {!submitting && <Icon name="arrow" size={18} />}
@@ -2570,7 +2578,7 @@ function BusinessSubscriptionDialog({
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(true)
   const [pendingCheckout, setPendingCheckout] = useState(() => Boolean(sessionStorage.getItem(businessCheckoutKey(merchant.id))))
-  const [resumeUrl, setResumeUrl] = useState("")
+  const [resumeCheckout, setResumeCheckout] = useState<CashfreeCheckout | null>(null)
   const [checkingPayment, setCheckingPayment] = useState(false)
   const closeSubscriptionButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -2588,6 +2596,10 @@ function BusinessSubscriptionDialog({
         apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers"),
       ])
       setSubscription(current.subscription)
+      if (current.subscription.cashfreeCheckoutId) {
+        sessionStorage.setItem(businessCheckoutKey(merchant.id), current.subscription.cashfreeCheckoutId)
+        setPendingCheckout(true)
+      }
       const tiers = inrTiers(available.tiers)
       setTiers(tiers)
       const prices = tiers.flatMap((tier) => tier.prices)
@@ -2614,23 +2626,23 @@ function BusinessSubscriptionDialog({
     if (!attemptId) return false
     setCheckingPayment(true)
     try {
-      const result = await apiRequest<{ status: string; checkoutUrl?: string }>(
+      const result = await apiRequest<{ status: string; checkout?: CashfreeCheckout; mandateActive?: boolean }>(
         "/subscription/checkout/confirm",
         { method: "POST", body: JSON.stringify({ businessId: merchant.id, attemptId }) },
       )
-      setResumeUrl(result.checkoutUrl ?? "")
+      setResumeCheckout(result.mandateActive ? null : result.checkout ?? null)
       if (result.status === "consumed" || result.status === "failed") {
         sessionStorage.removeItem(businessCheckoutKey(merchant.id))
         setPendingCheckout(false)
-        clearDodoReturn()
+        clearCashfreeReturn()
         await load()
         if (result.status === "consumed") onChanged()
         setMessage(result.status === "consumed" ? "Subscription activated." : "Checkout closed. You can start a new payment.")
         return false
       }
-      setMessage(result.status === "retry_payment"
-        ? "Payment didn’t go through. Resume your existing Dodo checkout to try again."
-        : "Waiting for Dodo to confirm payment. You can check again without paying twice.")
+      setMessage(result.mandateActive ? "AutoPay approved. Access activates after the first monthly charge succeeds, scheduled about 48 hours after checkout creation." : result.status === "retry_payment"
+        ? "Payment didn’t go through. Resume your existing Cashfree checkout to try again."
+        : "Waiting for Cashfree to confirm payment. You can check again without paying twice.")
       return result.status !== "retry_payment"
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to check payment. Contact support if you already paid.")
@@ -2660,49 +2672,19 @@ function BusinessSubscriptionDialog({
     setBusy(true)
     setMessage("")
     try {
-      const checkout = await apiRequest<DodoCheckout>("/subscription/checkout", {
+      const checkout = await apiRequest<CashfreeCheckout>("/subscription/checkout", {
         method: "POST", body: JSON.stringify({ businessId: merchant.id, tierPriceId: selectedPriceId }),
       })
       sessionStorage.setItem(businessCheckoutKey(merchant.id), checkout.attemptId)
-      window.location.assign(checkout.checkoutUrl)
+      setPendingCheckout(true)
+      setResumeCheckout(checkout)
+      await openCashfreeCheckout(checkout)
+      await refreshCheckout()
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Unable to activate subscription.",
       )
-      setBusy(false)
-    }
-  }
-
-  const openBillingPortal = async () => {
-    setBusy(true)
-    try {
-      const result = await apiRequest<{ url: string }>("/subscription/portal", {
-        method: "POST", body: JSON.stringify({ businessId: merchant.id }),
-      })
-      window.location.assign(result.url)
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Unable to open Dodo billing.")
-      setBusy(false)
-    }
-  }
-
-  const scheduleChange = async () => {
-    if (!selectedPriceId) return
-    setBusy(true)
-    try {
-      await apiRequest("/subscription/change", {
-        method: "PUT",
-        body: JSON.stringify({
-          businessId: merchant.id,
-          tierPriceId: selectedPriceId,
-        }),
-      })
-      await load()
-      setMessage("Plan change scheduled for the next renewal.")
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Unable to change plan.",
-      )
+    } finally {
       setBusy(false)
     }
   }
@@ -2723,6 +2705,9 @@ function BusinessSubscriptionDialog({
           reason: "Cancelled by business owner",
         }),
       })
+      sessionStorage.removeItem(businessCheckoutKey(merchant.id))
+      setPendingCheckout(false)
+      setResumeCheckout(null)
       await load()
       onChanged()
       setMessage("Cancellation scheduled for the end of the paid period.")
@@ -2796,7 +2781,7 @@ function BusinessSubscriptionDialog({
                   : subscription?.graceEndsAt
                     ? `Grace period until ${new Date(subscription.graceEndsAt).toLocaleString("en-IN")}`
                     : subscription?.currentPeriodEnd
-                      ? `Renews ${new Date(subscription.currentPeriodEnd).toLocaleDateString("en-IN")}`
+                      ? `${subscription.interval === "monthly" ? "Paid through" : "Annual access ends"} ${new Date(subscription.currentPeriodEnd).toLocaleDateString("en-IN")}`
                       : subscription?.exempt
                         ? "No recurring payment is required."
                         : subscription?.reason || "Choose a plan to continue."}
@@ -2808,8 +2793,8 @@ function BusinessSubscriptionDialog({
             {!pendingCheckout && subscription?.canStartCheckout && !tiers.length && (
               <p className="subscription-dialog-message">Online checkout is unavailable right now. Contact Perklyn support for help.</p>
             )}
-            {subscription?.hasDodoBilling && subscription.status === "active" && subscription.currency === "USD" && (
-              <p className="subscription-dialog-message">Your current subscription keeps its original rate and currency. Contact support to switch to an INR plan.</p>
+            {subscription?.legacyBilling && (
+              <p className="subscription-dialog-message">Your existing billing agreement is retained. Contact support before moving to Cashfree so that your previous mandate can be reconciled.</p>
             )}
             {!subscription?.exempt && tiers.length > 0 && (subscription?.canStartCheckout || subscription?.currency === "INR") && (
               <label className="field-label subscription-plan-select">
@@ -2844,34 +2829,23 @@ function BusinessSubscriptionDialog({
                   {checkingPayment ? "Checking payment…" : "Check payment status"}
                 </Button>
               )}
-              {resumeUrl && pendingCheckout && (
-                <Button variant="secondary" onClick={() => window.location.assign(resumeUrl)}>Resume Dodo checkout</Button>
+            {resumeCheckout && pendingCheckout && (
+                <Button variant="secondary" onClick={() => void openCashfreeCheckout(resumeCheckout).then(refreshCheckout).catch((error) => setMessage(error.message))}>Resume Cashfree checkout</Button>
               )}
               {!pendingCheckout && subscription?.canStartCheckout && tiers.length > 0 && (
                 <Button disabled={busy || !selectedPriceId || tiers.length === 0} onClick={subscribe}>
-                  Continue to Dodo Payments
+                  Continue to Cashfree Payments
                 </Button>
               )}
-              {subscription?.hasDodoBilling && (
-                <Button variant="secondary" disabled={busy} onClick={openBillingPortal}>Manage payments and receipts</Button>
-              )}
-              {subscription?.hasDodoBilling &&
-                subscription?.status === "active" &&
+              {subscription?.cashfreeMandate &&
                 !subscription?.cancelAtPeriodEnd && (
                   <>
-                    {subscription.currency === "INR" && <Button
-                      variant="secondary"
-                      disabled={busy || !selectedPriceId || tiers.length === 0 || selectedPriceId === subscription.tierPriceId}
-                      onClick={scheduleChange}
-                    >
-                      Change next renewal
-                    </Button>}
                     <button
                       className="subscription-cancel"
                       disabled={busy}
                       onClick={cancel}
                     >
-                      Cancel at period end
+                      Stop AutoPay; keep paid access
                     </button>
                   </>
                 )}
@@ -5086,7 +5060,7 @@ function BusinessDashboard({
   const [showRewards, setShowRewards] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showQr, setShowQr] = useState(false)
-  const [showSettings, setShowSettings] = useState(() => dodoReturnFlow() === "subscription")
+  const [showSettings, setShowSettings] = useState(() => cashfreeReturnFlow() === "subscription")
   const [showVerify, setShowVerify] = useState(false)
   const [showBroadcast, setShowBroadcast] = useState(false)
   const [showBeaconNotification, setShowBeaconNotification] = useState(false)
