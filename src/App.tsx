@@ -619,11 +619,11 @@ function DownloadPage() {
       name: "Android",
       eyebrow: "For phones & tablets",
       detail:
-        "Download the official Perklyn Android app for quick access, notifications, and a full-screen experience.",
+        "Download the Perklyn Android test build, then open the APK on your Android device to install it.",
       icon: "android",
       action: downloadAndroidApp,
       label: "Download APK",
-      note: "Android APK · 1.3 MB",
+      note: "Debug APK · 10.7 MB",
       available: true,
     },
     {
