@@ -74,6 +74,8 @@ export const resolveSubscriptionAccess = (
     (subscription.status === "halted" && graceEnds > now) ||
     (subscription.status === "pending" && graceEnds > now) ||
     (subscription.status === "cancel_at_period_end" && periodEnds > now)
+  if (subscription?.cashfree_billing) active = ["active", "cancel_at_period_end"].includes(subscription.status)
+    && Date.parse(subscription.current_period_start ?? "") <= now && periodEnds > now
   if (override === "force_active") active = true
   if (override === "force_restricted") active = false
   if (active && capability && !entitlements.includes(capability))

@@ -1,12 +1,10 @@
 # Cashfree Sandbox rollout — approval required
 
-**Staging only:** use Supabase project `idkjzmtcqhruydkssuai` and `https://staging.perklyn.in`. Do not deploy these functions or apply this runbook to the production project. Start with the [staging setup and approvals](../staging/README.md).
-
-The four deployable entry points are under `supabase/functions/`; they import `_shared/cashfree.ts`. They use `CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET` and `CASHFREE_ENV=sandbox` from the staging Edge Function secrets. Both checkout types return to `https://staging.perklyn.in/`. The handlers deny other Supabase projects and pin the Cashfree API to Sandbox. Don't share credentials or use real financial instruments.
+The four deployable entry points are under `supabase/functions/`; they import `_shared/cashfree.ts`. They only use `CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET` and `CASHFREE_ENV=sandbox` from Edge Function secrets. Sandbox mode is hardcoded on the provider endpoint as a second safeguard. No UI or pricing changes are required. Don't share credentials or use real financial instruments.
 
 ## Identify a dedicated business (read-only)
 
-Use the Supabase SQL Editor for project `idkjzmtcqhruydkssuai`, after its schema and staging signup are available. This only lists *candidates*. Select a business you personally created and control in staging. Do not use the production Business ID or share the full result publicly.
+Use the Supabase SQL Editor for project `alndspqybhpvejbsnqnk`. This only lists *candidates*. An exempt account can still be a real customer: select a business you created and control, never an existing customer's business. Don't share the full result publicly.
 
 ```sql
 select s.business_id, b.value->>'name' as business_name, s.created_at
@@ -27,27 +25,29 @@ If you can't confirm any row is yours and used only for tests, use Perklyn's **B
 
 ## Deploy after approval, not before
 
-1. Verify the **Sandbox** project reference and inspect its Edge Functions in the Supabase dashboard. If any names already exist there, first compare/back up their sources. Don't deploy over an unknown integration. No change to the production JWT setting is required.
-2. Follow the [empty Sandbox database plan](../staging/README.md#database-plan--sandbox-only-after-separate-approval), including the Cashfree migration, before deploying. Verify published INR prices against the approved snapshot. Do not use `db push` or `migration repair` against production.
+1. From Windows PowerShell in the latest export, run `npx.cmd --yes supabase@latest login` and `npx.cmd --yes supabase@latest functions list --remote=alndspqybhpvejbsnqnk`. If any of the four names already exist remotely, first compare/back up their sources. Don't deploy over an unknown integration. Record the current JWT verification setting of `make-server-3a123995` in the Supabase dashboard so it stays unchanged.
+2. Apply the new `supabase/migrations/20260413000000_cashfree_sandbox.sql` in a transaction in the SQL Editor, after verifying that it has not already been applied. Don't use `db push` or `migration repair` to work around the project's unrelated history mismatch. This migration creates no enrollment, prices or payments.
 3. Stage the source and deploy the exact function names. The business endpoints keep gateway verification and independently verify the owner token via Supabase Auth. The webhook intentionally skips the gateway JWT check and independently verifies Cashfree's signature.
 
 ```powershell
 & {
-  $project = 'idkjzmtcqhruydkssuai'
+  $project = 'alndspqybhpvejbsnqnk'
   $names = @('create-cashfree-order','create-cashfree-subscription','verify-cashfree-payment','cashfree-webhook')
   $stage = Join-Path $env:TEMP ('perklyn-cashfree-' + [guid]::NewGuid().ToString('N'))
   $dest = Join-Path $stage 'supabase\functions'
   New-Item -ItemType Directory -Path $dest -Force -ErrorAction Stop | Out-Null
-  foreach ($name in ($names + @('_shared','server'))) {
+  foreach ($name in ($names + '_shared')) {
     Copy-Item -LiteralPath "supabase\functions\$name" -Destination $dest -Recurse -ErrorAction Stop
   }
   Copy-Item -LiteralPath 'supabase\functions\server' -Destination (Join-Path $dest 'make-server-3a123995') -Recurse -ErrorAction Stop
+  $mainJwt = (Read-Host 'Enter the CURRENT gateway JWT setting of make-server-3a123995 (true or false)').Trim().ToLowerInvariant()
+  if ($mainJwt -notin @('true','false')) { throw 'No deployment: expected true or false.' }
   @"
 project_id = "perklyn-cashfree-sandbox"
 
 [functions.make-server-3a123995]
 entrypoint = "./functions/make-server-3a123995/index.tsx"
-verify_jwt = true
+verify_jwt = $mainJwt
 
 [functions.cashfree-webhook]
 verify_jwt = false
@@ -58,20 +58,23 @@ verify_jwt = false
     npx.cmd --yes supabase@latest functions deploy $name "--remote=$project" --use-api --workdir "$stage" @jwtFlags
     if ($LASTEXITCODE -ne 0) { throw "Deployment stopped at $name." }
   }
-  npx.cmd --yes supabase@latest functions deploy make-server-3a123995 "--remote=$project" --use-api --workdir "$stage"
+  $mainFlags = @()
+  if ($mainJwt -eq 'false') { $mainFlags = @('--no-verify-jwt') }
+  npx.cmd --yes supabase@latest functions deploy make-server-3a123995 "--remote=$project" --use-api --workdir "$stage" @mainFlags
   if ($LASTEXITCODE -ne 0) { throw 'Main server deploy failed; do not enroll the test business yet.' }
+  npx.cmd --yes supabase@latest functions list "--remote=$project"
 }
 ```
 
-Inspect the Edge Functions dashboard in the Sandbox project for the deployed names and timestamps. The Sandbox main server supports signup and paid-period expiry. Do not deploy the main server to production. The isolated staging frontend should already be available for signup and checkout returns.
+The main server deployment is needed for paid-period expiry on enrolled test businesses. It does not switch Dodo traffic to Cashfree. No frontend deployment is necessary for this step.
 
 4. On the **Cashfree Sandbox** dashboard, configure Payment Gateway payment successes and Subscriptions `SUBSCRIPTION_PAYMENT_SUCCESS` and `SUBSCRIPTION_STATUS_CHANGED` to this URL, selecting webhook format `2026-01-01` where supported:
 
 ```
-https://idkjzmtcqhruydkssuai.supabase.co/functions/v1/cashfree-webhook
+https://alndspqybhpvejbsnqnk.supabase.co/functions/v1/cashfree-webhook
 ```
 
-5. Only after all deploys succeed and the **new staging business ID** is approved, run `select public.perklyn_allow_cashfree_sandbox_business(<approved_business_id>);` in the **Sandbox** SQL Editor. The function verifies that the account is code-created and never billed, places only that test account in payment-required status, and blocks Dodo checkout on that row. Do **not** enroll a real business or reuse the production test ID.
+5. Only after all deploys succeed and the test owner is approved, run `select public.perklyn_allow_cashfree_sandbox_business(<approved_business_id>);` in the SQL Editor, replacing the placeholder with the numeric ID. The function verifies that the account is code-created and never billed, places only that test account in payment-required status, and blocks Dodo checkout on that row. Do **not** enroll a real business.
 
 ## Verify in Sandbox
 
@@ -89,7 +92,7 @@ order by t.name, p.interval;
 Use a dedicated business owner's **access token**, not a service-role token. The JWT keeps its normal short lifetime; use a new test login if it expires. From PowerShell:
 
 ```powershell
-$base = 'https://idkjzmtcqhruydkssuai.supabase.co/functions/v1'
+$base = 'https://alndspqybhpvejbsnqnk.supabase.co/functions/v1'
 $businessId = [long](Read-Host 'Approved test business ID')
 $priceId = Read-Host 'Published INR price ID (monthly is required for recurring)'
 $anonKey = Read-Host 'Supabase public anon API key (not the service-role key)'

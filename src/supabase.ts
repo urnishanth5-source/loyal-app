@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { projectId, publicAnonKey } from "@/backendConfig";
+import { projectId, publicAnonKey } from "../utils/supabase/info";
 
 const globalSupabase = globalThis as unknown as {
   loyaltyHubSupabase?: SupabaseClient;

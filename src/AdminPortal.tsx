@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
-import { projectId, publicAnonKey } from "@/backendConfig"
+import { projectId, publicAnonKey } from "../utils/supabase/info"
 import { countryCallingCodes } from "./countryCallingCodes"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
@@ -115,10 +115,10 @@ function BusinessFeatureMatrix({ business, busy, onSave }: {
         </span>
       </div>
       <p>{manual
-        ? "Choose Yes or No to save access for this business. Once Dodo confirms a paid subscription, the business follows that plan automatically."
+        ? "Choose Yes or No to save access for this business. Code accounts keep these settings unless converted to a paid plan."
         : subscription.tierName
           ? "This business follows its subscription plan. To change the plan’s features for all subscribers, go to Admin → Payments."
-          : "Dodo will apply the selected plan once it confirms payment. The settings shown are the business’s current allowances."}
+          : "The selected plan applies when Cashfree confirms payment. The settings shown are the business’s current allowances."}
       </p>
       {(business.paused || !subscription.effectiveAccess) && <p className="font-semibold">Business access is restricted. The settings below do not override that restriction.</p>}
       <table className="w-full table-fixed text-left">
@@ -221,7 +221,7 @@ function PlanAdministration({ onSaved }: { onSaved: () => void }) {
   }, [revision])
   return <section className="my-4 grid gap-3 rounded-2xl bg-[#faf6fc] p-4 text-sm text-[#2c104f] sm:p-6" aria-label="Plan pricing and features">
     <h2 className="text-2xl font-extrabold">Plan pricing and features</h2>
-    <p>Changes appear on the public pricing page when saved. To enable checkout, tag one matching recurring INR product per plan and interval in Dodo with <code>perklyn_plan</code> (starter for Base, pro, max) and <code>perklyn_interval</code> (monthly or annual), then select Link Dodo products. When changing a price, move the tags to a new product so existing subscriptions keep their rates.</p>
+    <p>Cashfree uses the existing published INR rates, including tax. Saving a draft price does not publish it for checkout. Coordinate price changes with billing support so existing subscriptions keep their rates.</p>
     {message && <div role="status">{message}</div>}
     {message && plans.length === 0 && message !== "Loading plan settings…" && <button type="button" className={`${panelButton} justify-self-start`}
       onClick={() => { setMessage("Loading plan settings…"); setRevision(revision + 1) }}>Try again</button>}
@@ -251,7 +251,8 @@ export default function AdminPortal() {
   const [message, setMessage] = useState("")
   const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
   const [testingDodo, setTestingDodo] = useState(false)
-  const [syncingDodo, setSyncingDodo] = useState(false)
+  const [cashfreeStatus, setCashfreeStatus] = useState<{ checkoutEnabled: boolean; pilot?: boolean; review: { merchant_id: string }[] } | null>(null)
+  const [checkingCashfree, setCheckingCashfree] = useState(false)
   const [loading, setLoading] = useState(false)
   const [restoring, setRestoring] = useState(() => Boolean(sessionStorage.getItem(sessionKey)))
   const startLoading = useLoading()
@@ -323,17 +324,16 @@ export default function AdminPortal() {
     }
   }
 
-  const syncDodoProducts = async () => {
-    setSyncingDodo(true)
+  const checkCashfree = async () => {
+    setCheckingCashfree(true)
     setMessage("")
     try {
-      const result = await adminRequest<{ linked: number }>("/admin/dodo-products/sync", { method: "POST" })
-      await testDodoConnection()
-      setMessage(`${result.linked} Dodo products linked to the INR plan prices.`)
+      setCashfreeStatus(await adminRequest<NonNullable<typeof cashfreeStatus>>("/admin/cashfree-status"))
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Unable to link the Dodo products.")
+      setCashfreeStatus(null)
+      setMessage(error instanceof Error ? error.message : "Unable to read Cashfree status.")
     } finally {
-      setSyncingDodo(false)
+      setCheckingCashfree(false)
     }
   }
 
@@ -822,7 +822,7 @@ export default function AdminPortal() {
                 ? "Business access control"
                 : view === "customers"
                   ? "Customer activity"
-                  : "Dodo Payments subscriptions"}
+                  : "Cashfree billing"}
             </div>
             <h1>
               {view === "businesses"
@@ -836,7 +836,7 @@ export default function AdminPortal() {
                 ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
                 : view === "customers"
                   ? "Review account age and the number of days since each customer last logged in."
-                  : "Edit pricing and plan access, then link matching Dodo products."}
+                  : "Review Cashfree checkout availability, payment exceptions, and plan access."}
             </p>
           </div>
           <div className="admin-summary">
@@ -916,7 +916,7 @@ export default function AdminPortal() {
               }`}
             >
               <div>
-                <span>Dodo Payments connection</span>
+                <span>Legacy Dodo audit</span>
                 <b>
                   {dodoDiagnostic
                     ? dodoDiagnostic.connected
@@ -926,7 +926,7 @@ export default function AdminPortal() {
                 </b>
                 {dodoDiagnostic && (
                   <div role="status" className="grid gap-2">
-                    <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · Checkout {dodoDiagnostic.checkoutEnabled ? "enabled" : "disabled"} · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
+                    <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · New checkout retired · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
                     <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} linked products · ${dodoDiagnostic.unmappedCount ?? 0} INR prices missing a product`}</small>
                     {dodoDiagnostic.failedEvents?.map((event) => (
                       <small key={event.event_id}>Webhook awaiting review: {event.event_type} · {event.event_id}</small>
@@ -941,13 +941,18 @@ export default function AdminPortal() {
                 )}
               </div>
               <div className="flex! flex-wrap gap-2!">
-                <button type="button" disabled={testingDodo || syncingDodo} onClick={testDodoConnection}>
-                  {testingDodo && !syncingDodo ? <InlineLoading label="Testing connection" /> : "Test connection"}
-                </button>
-                <button type="button" disabled={testingDodo || syncingDodo} onClick={syncDodoProducts}>
-                  {syncingDodo ? <InlineLoading label="Linking products" /> : "Link Dodo products"}
+                <button type="button" disabled={testingDodo} onClick={testDodoConnection}>
+                  {testingDodo ? <InlineLoading label="Checking legacy payments" /> : "Check legacy payments"}
                 </button>
               </div>
+            </section>
+            <section className="admin-payment-diagnostic">
+              <div>
+                <span>Cashfree production</span>
+                <b role="status">{cashfreeStatus ? (cashfreeStatus.checkoutEnabled ? "Public checkout enabled" : cashfreeStatus.pilot ? "Restricted owner pilot" : "New checkout disabled") : "Read the checkout gate and payment exceptions"}</b>
+                {cashfreeStatus?.review.map(item => <small key={item.merchant_id}>Needs review: {item.merchant_id}</small>)}
+              </div>
+              <button type="button" disabled={checkingCashfree} onClick={checkCashfree}>{checkingCashfree ? "Checking…" : "Check Cashfree status"}</button>
             </section>
             <PlanAdministration onSaved={() => setDodoDiagnostic(null)} />
             <a href="/pricing" className="inline-flex min-h-11 items-center rounded px-2 text-sm font-bold text-white underline focus-visible:outline-2">View public pricing</a>

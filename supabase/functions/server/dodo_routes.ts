@@ -34,6 +34,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   }
 
   app.post(`${prefix}/business-signup/preflight`, async (c: any) => {
+    if (deps.legacyCheckout === false) return c.json({ error: "This checkout has been retired." }, 410)
     try {
       const body = await c.req.json()
       const name = cleanText(body.name, 120)
@@ -148,6 +149,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   })
 
   app.post(`${prefix}/subscription/checkout`, async (c: any) => {
+    if (deps.legacyCheckout === false) return c.json({ error: "This checkout has been retired." }, 410)
     try {
       const body = await c.req.json()
       const owned = await business(c, body.businessId)
@@ -191,6 +193,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   })
 
   app.put(`${prefix}/subscription/change`, async (c: any) => {
+    if (deps.legacyCheckout === false) return c.json({ error: "Contact Perklyn support for legacy billing." }, 410)
     try {
       const body = await c.req.json()
       const owned = await business(c, body.businessId)
@@ -234,6 +237,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
   })
 
   app.post(`${prefix}/subscription/portal`, async (c: any) => {
+    if (deps.legacyCheckout === false) return c.json({ error: "Contact Perklyn support for legacy billing." }, 410)
     try {
       const owned = await business(c, (await c.req.json()).businessId)
       if (owned.error) return owned.error
@@ -279,6 +283,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
 
   app.post(`${prefix}/admin/dodo-products/sync`, async (c: any) => {
     if (!(await authenticatedAdmin(c))) return c.json({ error: "Admin session expired." }, 401)
+    if (deps.legacyCheckout === false) return c.json({ error: "Legacy billing can no longer publish plans." }, 410)
     try {
       if (!(await checkRateLimit("dodo-product-sync", requestIdentifier(c), 5, 60_000)))
         return c.json({ error: "Try again shortly." }, 429)

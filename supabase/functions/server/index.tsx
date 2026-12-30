@@ -3,15 +3,16 @@ import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
-import { checkoutEnabled, dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
+import { dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
 import { registerDodoRoutes } from "./dodo_routes.ts"
+import { cashfreeEnabled, cashfreeCheckoutPrice, cashfreeOwnerEnabled } from "./cashfree_live.ts"
+import { registerCashfreeRoutes } from "./cashfree_routes.ts"
 import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
 import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
-import { isStagingSupabaseUrl, STAGING_SITE_ORIGIN } from "./staging_target.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -164,10 +165,14 @@ const subscriptionResponse = (access: any) => {
     cancelAtPeriodEnd: Boolean(subscription?.cancel_at_period_end),
     accessOverride: subscription?.access_override ?? "none",
     pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
-    hasDodoBilling: Boolean(subscription?.dodo_customer_id && subscription?.dodo_mode === dodoMode()),
+    cashfreeBilling: subscription?.cashfree_billing ?? null,
+    cashfreeRenewing: Boolean(subscription?.cashfree_renewing),
     ...(subscription?.cashfree_sandbox ? { cashfreeSandbox: true } : {}),
-    canStartCheckout: Boolean(subscription?.payment_required && !subscription.cashfree_sandbox && !["active", "authenticated", "cancel_at_period_end"].includes(subscription.status)
-      && (!subscription.dodo_subscription_id || ["cancelled", "completed"].includes(subscription.status))),
+    canStartCheckout: Boolean(subscription?.payment_required && !subscription.cashfree_sandbox &&
+      subscription.access_override === "none" && !subscription.dodo_subscription_id && !subscription.razorpay_subscription_id &&
+      !subscription.cashfree_renewing && !(Date.parse(subscription.current_period_end ?? "") > Date.now()) &&
+      !(Date.parse(subscription.grace_ends_at ?? "") > Date.now()) &&
+      (subscription.cashfree_billing || !["active", "authenticated", "cancel_at_period_end", "exempt"].includes(subscription.status))),
   }
 }
 
@@ -949,7 +954,6 @@ const allowedOrigins = new Set([
   ...configuredOrigins,
 ])
 const isAllowedOrigin = (origin: string) => {
-  if (isStagingSupabaseUrl(Deno.env.get("SUPABASE_URL"))) return origin === STAGING_SITE_ORIGIN
   if (allowedOrigins.has(origin)) return true
   try {
     const url = new URL(origin)
@@ -1178,9 +1182,8 @@ const tierResponse = (tier: any, prices: any[] = []) => ({
     })),
 })
 
-const loadPublishedTiers = async () => {
-  const enabled = checkoutEnabled()
-  const [tierResult, priceResult, mappingResult] = await Promise.all([
+const loadPublishedTiers = async (enabled: boolean) => {
+  const [tierResult, priceResult] = await Promise.all([
     adminClient()
       .from("subscription_tiers")
       .select("*")
@@ -1191,7 +1194,6 @@ const loadPublishedTiers = async () => {
       .from("subscription_tier_prices")
       .select("*")
       .is("retired_at", null),
-    enabled ? adminClient().from("dodo_subscription_products").select("tier_price_id").eq("mode", dodoMode()) : { data: [] },
   ])
   if (tierResult.error) {
     if (
@@ -1202,8 +1204,7 @@ const loadPublishedTiers = async () => {
     throw tierResult.error
   }
   if (priceResult.error) throw priceResult.error
-  const mapped = new Set((mappingResult.data ?? []).map((row: any) => row.tier_price_id))
-  const prices = (priceResult.data ?? []).filter((row: any) => mapped.has(row.id))
+  const prices = enabled ? (priceResult.data ?? []).filter((row: any) => cashfreeCheckoutPrice(row)) : []
   return (tierResult.data ?? []).flatMap((tier: any) => {
     const plan = readPlanSettings(tier)
     if (!plan) return []
@@ -1214,7 +1215,14 @@ const loadPublishedTiers = async () => {
 }
 
 app.get(`${prefix}/subscription/tiers`, async (c) => {
-  const catalog = await loadPublishedTiers()
+  let enabled = cashfreeEnabled()
+  const businessId = Number(c.req.query("businessId"))
+  if (!enabled && cashfreeOwnerEnabled(businessId)) {
+    const user = await authenticatedUser(c)
+    const business = user ? await kv.get(`business:${businessId}`) : null
+    enabled = Boolean(user && business?._ownerId === user.id)
+  }
+  const catalog = await loadPublishedTiers(enabled)
   return c.json({ plans: catalog.map(({ plan }) => plan),
     tiers: catalog.map(({ tier }) => tier).filter((tier) => tier.prices.length > 0) })
 })
@@ -1606,7 +1614,11 @@ registerDodoRoutes(app, prefix, {
   adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
   effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
   normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
-  loadTierPrice, background, sendWelcomeEmail,
+  loadTierPrice, background, sendWelcomeEmail, legacyCheckout: false,
+})
+registerCashfreeRoutes(app, prefix, {
+  adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription, checkRateLimit, deviceIdentifier,
+  normalizePhone, requestIdentifier, cleanText, hashText, loadTierPrice, background, sendWelcomeEmail,
 })
 
 app.post(`${prefix}/signup/email-code`, async (c) => {

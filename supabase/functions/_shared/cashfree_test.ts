@@ -1,5 +1,4 @@
-import { cashfreeHandler, verifiedPayment, verifyWebhookSignature } from "./cashfree.ts"
-import { isStagingSupabaseUrl, STAGING_SITE_ORIGIN, STAGING_SUPABASE_URL } from "../server/staging_target.ts"
+import { verifiedPayment, verifyWebhookSignature } from "./cashfree.ts"
 
 const check = (value: unknown) => { if (!value) throw new Error("Cashfree assertion failed") }
 const rejects = (callback: () => unknown) => {
@@ -7,26 +6,6 @@ const rejects = (callback: () => unknown) => {
   throw new Error("Expected checkout evidence to be rejected")
 }
 const merchant = "pkcf_123456789012345678901234567890ab"
-
-Deno.test("Cashfree targets only staging and rejects another project before reading credentials", async () => {
-  check(isStagingSupabaseUrl(STAGING_SUPABASE_URL))
-  check(isStagingSupabaseUrl(`${STAGING_SUPABASE_URL}/`))
-  check(!isStagingSupabaseUrl(`${STAGING_SUPABASE_URL}/different-path`))
-  check(STAGING_SITE_ORIGIN === "https://staging.perklyn.in")
-  const original = Deno.env.get("SUPABASE_URL")
-  try {
-    for (const url of ["https://alndspqybhpvejbsnqnk.supabase.co", `${STAGING_SUPABASE_URL}.example.test`]) {
-      Deno.env.set("SUPABASE_URL", url)
-      for (const action of ["order", "subscription", "verify", "webhook"] as const) {
-        const rejected = await cashfreeHandler(action)(new Request("https://example.test/", { method: "POST" }))
-        check(rejected.status === 503 && (await rejected.json()).error.includes("disabled outside"))
-      }
-    }
-  } finally {
-    if (original === undefined) Deno.env.delete("SUPABASE_URL")
-    else Deno.env.set("SUPABASE_URL", original)
-  }
-})
 
 Deno.test("Cashfree signatures cover raw bytes and reject stale deliveries", async () => {
   const encode = (v: string) => new TextEncoder().encode(v)
