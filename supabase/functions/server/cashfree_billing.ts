@@ -35,7 +35,7 @@ export function cashfreeBilling(db: () => any) {
     if (Date.now() - Date.parse(a.created_at) > 3600000) throw new Error('Checkout creation needs reconciliation. Contact support before starting again.')
     const amount = Number(a.amount_paise) / 100
     const expiry = new Date(Date.parse(a.created_at) + 2 * 3600000).toISOString()
-    const returnUrl = `${Deno.env.get('SUPABASE_URL')}/functions/v1/make-server-3a123995/payments/cashfree/return?flow=${a.signup_id ? 'signup' : 'subscription'}`
+    const returnUrl = `${Deno.env.get('SUPABASE_URL')}/functions/v1/cashfree-webhook/return?flow=${a.signup_id ? 'signup' : 'subscription'}`
     const response = a.kind === 'order' ? await cashfreeRequest('/orders', {
       order_id: a.merchant_id, order_amount: amount, order_currency: 'INR',
       customer_details: { ...customer, customer_id: a.signup_id ?? a.business_subscription_id }, order_expiry_time: expiry,

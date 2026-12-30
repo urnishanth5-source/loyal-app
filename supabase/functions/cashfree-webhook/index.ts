@@ -1,11 +1,20 @@
 import { verifyWebhookSignature } from "../server/cashfree_verification.ts"
-import { isMainSupabaseUrl, isStagingSupabaseUrl } from "../server/staging_target.ts"
+import { billingSiteOrigin, isMainSupabaseUrl, isStagingSupabaseUrl } from "../server/staging_target.ts"
 
 // Cashfree cannot supply a Supabase JWT. This public function accepts only
 // signed webhooks; the application function retains platform JWT checks.
 Deno.serve(async (request) => {
-  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 })
   const url = Deno.env.get("SUPABASE_URL")
+  const path = new URL(request.url)
+  if (path.pathname.endsWith("/cashfree-webhook/return")) {
+    if (request.method !== "GET" && request.method !== "POST")
+      return new Response("Method not allowed", { status: 405 })
+    const origin = billingSiteOrigin(url)
+    if (!origin) return new Response("Return unavailable", { status: 404 })
+    const flow = path.searchParams.get("flow") === "signup" ? "signup" : "subscription"
+    return Response.redirect(`${origin}/?cashfree_return=${flow}`, 303)
+  }
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 })
   if ((!isMainSupabaseUrl(url) && !isStagingSupabaseUrl(url)) ||
       Deno.env.get("CASHFREE_ENV") !== "sandbox" ||
       Deno.env.get("CASHFREE_CHECKOUT_ENABLED") !== "true")
