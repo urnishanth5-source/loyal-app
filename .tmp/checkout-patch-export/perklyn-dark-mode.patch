@@ -1,0 +1,418 @@
+From d1ba64ef18864c127df364270afe137222fb4eb8 Mon Sep 17 00:00:00 2001
+From: Figma Make <noreply@figma.com>
+Date: Wed, 30 Dec 2026 11:13:16 +0000
+Subject: [PATCH] Fix portal dark theme and animate theme toggles
+
+---
+ src/App.tsx       |  10 ++-
+ src/AppChrome.tsx |  61 ++++++++++++--
+ src/index.css     | 208 +++++++++++++++++++++++++++++++++++++---------
+ 3 files changed, 227 insertions(+), 52 deletions(-)
+
+diff --git a/src/App.tsx b/src/App.tsx
+index a7c5f4e..d4cb7ff 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2474,7 +2474,7 @@ function DashboardHeader({
+ }
+ 
+ function SettingsDialog({ onClose }: { onClose: () => void }) {
+-  const { theme, setTheme } = useAppTheme()
++  const { theme, toggleTheme } = useAppTheme()
+   const [showAiUpcoming, setShowAiUpcoming] = useState(false)
+   const callSupport = () => {
+     window.location.href = "tel:+917010113277"
+@@ -2545,7 +2545,8 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
+           </button>
+           <button
+             className="appearance-option"
+-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
++            type="button"
++            onClick={(event) => toggleTheme(event.currentTarget)}
+             aria-pressed={theme === "dark"}
+           >
+             <i>
+@@ -2624,7 +2625,7 @@ function BusinessSubscriptionDialog({
+   onClose: () => void
+   onChanged: () => void
+ }) {
+-  const { theme, setTheme } = useAppTheme()
++  const { theme, toggleTheme } = useAppTheme()
+   const [showAiUpcoming, setShowAiUpcoming] = useState(false)
+   const [subscription, setSubscription] =
+     useState<BusinessSubscription | null>(merchant.subscription ?? null)
+@@ -2945,7 +2946,8 @@ function BusinessSubscriptionDialog({
+                 </button>
+                 <button
+                   className="appearance-option"
+-                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
++                  type="button"
++                  onClick={(event) => toggleTheme(event.currentTarget)}
+                   aria-pressed={theme === "dark"}
+                 >
+                   <i>
+diff --git a/src/AppChrome.tsx b/src/AppChrome.tsx
+index 3646b37..da551a9 100644
+--- a/src/AppChrome.tsx
++++ b/src/AppChrome.tsx
+@@ -3,16 +3,19 @@ import {
+   ReactNode,
+   useContext,
+   useEffect,
++  useLayoutEffect,
+   useMemo,
++  useRef,
+   useState,
+ } from "react"
++import { flushSync } from "react-dom"
+ 
+ type Consent = "accepted" | "essential" | null
+ type Theme = "light" | "dark"
+ 
+ const ThemeContext = createContext<{
+   theme: Theme
+-  setTheme: (theme: Theme) => void
++  toggleTheme: (control: HTMLButtonElement) => void
+ } | null>(null)
+ 
+ export const useAppTheme = () => {
+@@ -54,6 +57,49 @@ export default function AppChrome({ children }: { children: ReactNode }) {
+     if (stored === "dark" || stored === "light") return stored
+     return "light"
+   })
++  const changingTheme = useRef(false)
++  const toggleTheme = (control: HTMLButtonElement) => {
++    if (changingTheme.current) return
++    const next = theme === "dark" ? "light" : "dark"
++    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
++      setTheme(next)
++      return
++    }
++    if (!document.startViewTransition) {
++      setTheme(next)
++      control.animate?.(
++        [{ boxShadow: "0 0 0 0 rgb(145 145 145 / 75%)" }, { boxShadow: "0 0 0 20px rgb(145 145 145 / 0%)" }],
++        { duration: 340, easing: "ease-out" },
++      )
++      return
++    }
++
++    const root = document.documentElement
++    const rect = control.getBoundingClientRect()
++    const x = Math.min(window.innerWidth, Math.max(0, rect.left + rect.width / 2))
++    const y = Math.min(window.innerHeight, Math.max(0, rect.top + rect.height / 2))
++    const radius = Math.ceil(Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y)))
++    changingTheme.current = true
++    root.style.setProperty("--theme-reveal-origin", `${x}px ${y}px`)
++    root.style.setProperty("--theme-reveal-radius", `${radius}px`)
++    root.classList.add("theme-revealing")
++    const cleanUp = () => {
++      root.classList.remove("theme-revealing")
++      root.style.removeProperty("--theme-reveal-origin")
++      root.style.removeProperty("--theme-reveal-radius")
++      changingTheme.current = false
++    }
++    try {
++      const transition = document.startViewTransition(() => {
++        flushSync(() => setTheme(next))
++      })
++      void transition.ready.catch(() => { /* The preference still changes if the reveal is skipped. */ })
++      void transition.finished.then(cleanUp, cleanUp)
++    } catch {
++      cleanUp()
++      setTheme(next)
++    }
++  }
+   const [consent, setConsent] = useState<Consent>(() => {
+     const stored = readStoredValue(consentKey)
+     return stored === "accepted" || stored === "essential" ? stored : null
+@@ -86,14 +132,14 @@ export default function AppChrome({ children }: { children: ReactNode }) {
+         }).format(modified)
+   }, [])
+ 
+-  useEffect(() => {
++  useLayoutEffect(() => {
+     document.documentElement.dataset.theme = theme
+     document.documentElement.style.colorScheme = theme
+     writeStoredValue(themeKey, theme)
+     const themeColor = document.querySelector<HTMLMetaElement>(
+       'meta[name="theme-color"]',
+     )
+-    themeColor?.setAttribute("content", theme === "dark" ? "#160824" : "#f8f3ff")
++    themeColor?.setAttribute("content", theme === "dark" ? "#000000" : "#f8f3ff")
+   }, [theme])
+ 
+   useEffect(() => {
+@@ -137,7 +183,7 @@ export default function AppChrome({ children }: { children: ReactNode }) {
+   }
+ 
+   return (
+-    <ThemeContext.Provider value={{ theme, setTheme }}>
++    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+       <div
+         className="scroll-progress"
+         style={{ transform: `scaleX(${scrollProgress / 100})` }}
+@@ -148,10 +194,9 @@ export default function AppChrome({ children }: { children: ReactNode }) {
+         <button
+           type="button"
+           className="theme-toggle"
+-          onClick={() =>
+-            setTheme((current) => (current === "dark" ? "light" : "dark"))
+-          }
+-          aria-label={`Use ${theme === "dark" ? "light" : "dark"} mode`}
++          onClick={(event) => toggleTheme(event.currentTarget)}
++          aria-label="Dark mode"
++          aria-pressed={theme === "dark"}
+           title={`Use ${theme === "dark" ? "light" : "dark"} mode`}
+         >
+           {theme === "dark" ? (
+diff --git a/src/index.css b/src/index.css
+index fcde883..7d716a5 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -10131,7 +10131,6 @@ html[data-theme="dark"] body {
+     #160824;
+ }
+ 
+-html[data-theme="dark"] .app-dashboard,
+ html[data-theme="dark"] .admin-page,
+ html[data-theme="dark"] .admin-login-page {
+   color: #eee4f7;
+@@ -10141,28 +10140,12 @@ html[data-theme="dark"] .admin-login-page {
+     #160824 !important;
+ }
+ 
+-html[data-theme="dark"] .dashboard-header,
+ html[data-theme="dark"] .admin-header {
+   border-color: rgb(255 255 255 / 10%);
+   background: rgb(24 9 39 / 78%);
+   box-shadow: 0 .6rem 2rem rgb(0 0 0 / 20%);
+ }
+ 
+-html[data-theme="dark"] .app-dashboard :is(
+-  .stat-card,
+-  .table-card,
+-  .business-tile,
+-  .secure-note,
+-  .empty-wallet,
+-  .side-panel,
+-  .dialog,
+-  .card-editor,
+-  .reward-manager,
+-  .history-panel,
+-  .settings-dialog,
+-  .notification-center,
+-  .island-menu
+-),
+ html[data-theme="dark"] .admin-login-card,
+ html[data-theme="dark"] .admin-business-list article {
+   color: #eee4f7;
+@@ -10171,19 +10154,6 @@ html[data-theme="dark"] .admin-business-list article {
+   box-shadow: 0 1.1rem 2.8rem rgb(0 0 0 / 24%), inset 0 1px 0 rgb(255 255 255 / 8%);
+ }
+ 
+-html[data-theme="dark"] .support-options > button.ai-support-option {
+-  border-color: rgb(255 255 255 / 14%);
+-  background: linear-gradient(135deg, rgb(123 35 199 / 24%), rgb(255 79 163 / 12%));
+-}
+-
+-html[data-theme="dark"] .app-dashboard :is(
+-  .field,
+-  .phone-field,
+-  .search-box,
+-  input,
+-  select,
+-  textarea
+-),
+ html[data-theme="dark"] .admin-page input,
+ html[data-theme="dark"] .admin-login-page input {
+   color: #f6effc;
+@@ -10191,16 +10161,6 @@ html[data-theme="dark"] .admin-login-page input {
+   background: rgb(18 7 31 / 58%);
+ }
+ 
+-html[data-theme="dark"] .app-dashboard :is(
+-  .page-title,
+-  .page-kicker,
+-  .section-title,
+-  h1,
+-  h2,
+-  h3,
+-  b,
+-  strong
+-),
+ html[data-theme="dark"] .admin-page :is(h1, b, strong),
+ html[data-theme="dark"] .admin-login-page :is(h1, b, strong) {
+   color: #fff;
+@@ -13817,3 +13777,171 @@ html[data-portal-theme="business"] body
+   border-color: #bfe7d1;
+   background: #effaf4;
+ }
++
++/* Apply after the legacy business palette, and never recolor printed receipts. */
++@media screen {
++  html[data-theme="dark"]:has(.app-dashboard) {
++    --portal-black: #000;
++    --portal-glass: linear-gradient(145deg, #343434, #222);
++    --portal-raised: #414141;
++    --portal-control: #191919;
++    --portal-line: #858585;
++    --portal-focus: #b9ddff;
++    --biz-ink: #fff;
++    --biz-muted: #fff;
++    --biz-violet: #626262;
++    --biz-violet-dark: #414141;
++    --biz-violet-soft: #414141;
++    --biz-line: #858585;
++    background: var(--portal-black);
++  }
++
++  html[data-theme="dark"]:has(.app-dashboard) body,
++  html[data-theme="dark"] .app-dashboard,
++  html[data-theme="dark"] .app-dashboard :is(
++    .billing-workspace, .accounts-workspace, .rfid-workspace, .customer-insights-workspace,
++    .billing-sales-workspace, .billing-report-workspace
++  ) {
++    color: #fff;
++    background: var(--portal-black) !important;
++  }
++
++  html[data-theme="dark"]:has(.app-dashboard) body::before {
++    display: none;
++  }
++
++  /* Both portals mix hardcoded utility colors and older component colors. Branded
++     images and SVG fills are not touched by this text override. */
++  html[data-theme="dark"] body .app-dashboard.app-dashboard :not(svg, svg *, .barcode-print-sheet, .barcode-print-sheet *) {
++    color: #fff !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    .top-brand-island, .header-identity, .header-actions, .bottom-island, .island-menu,
++    .dashboard-header:not(.floating-header), .wallet-hero, .business-tile, .empty-wallet, .secure-note,
++    .stat-card, .table-card, .business-features-island, .business-subscription-banner,
++    .side-panel, .dialog, .card-editor, .reward-manager, .history-panel, .card-modal,
++    .scanner-dialog, .business-qr-dialog, .verify-dialog, .settings-dialog, .broadcast-dialog,
++    .nfc-claim-dialog, .nfc-manager, .notification-center, .notification-prompt,
++    .billing-workspace-header, .billing-panel, .billing-empty, .billing-success, .billing-detail, .billing-scanner,
++    .billing-totals, .billing-sales-chart, .billing-barcode-settings, .billing-delete-catalog-panel,
++    .rfid-workspace-header, .rfid-management, .rfid-panel, .rfid-profile, .rfid-flow-card,
++    .rfid-success, .rfid-reader-panel, .rfid-scan-shell, .rfid-reward-card, .rfid-redemption-summary,
++    .connect-plus-workspace, .connect-island, .customer-insights-header, .insights-intro,
++    .insights-chart-card, .insight-detail-island
++  ) {
++    border-color: var(--portal-line);
++    background: var(--portal-glass) !important;
++    box-shadow: 0 .8rem 2rem rgb(0 0 0 / 34%), inset 0 1px rgb(255 255 255 / 9%);
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    .customer-row, .customer-activity, .reward-form, .merchant-reward, .customer-reward,
++    .logo-uploader, .store-claim-note, .claim-history, .claim-code-card, .support-note, .scan-notice,
++    .subscription-dialog-message, .subscription-status-card, .broadcast-audience, .broadcast-message,
++    .notification-row, .notification-device-card, .notification-empty, .notification-preferences,
++    .notification-message, .nfc-empty, .nfc-connected, .nfc-step, .nfc-manual, .nfc-result,
++    .nfc-provision, .nfc-active-card, .nfc-live-issue, .rfid-table-row, .rfid-selected-customer,
++    .rfid-profile-main, .rfid-balance, .rfid-balance-preview, .rfid-flow-customer, .rfid-confirm-card,
++    .rfid-message, .billing-product, .billing-sales-row, .billing-cart-line, .billing-custom-item,
++    .billing-selected-customer, .billing-message, .billing-report-unit-totals > div, .accounts-report-row,
++    .connect-plus-info, .connect-plus-preview, .connect-plus-steps, .connect-plus-install,
++    .connect-platform-status, .connect-hardware-card, .connect-island-message, .insights-empty-graph,
++    .insights-billing-locked, .insight-detail-grid > div,
++    .bg-white, [class*="bg-white/"], [class^="bg-["], [class*=" bg-["],
++    [class^="bg-slate-"], [class*=" bg-slate-"], [class^="bg-emerald-"], [class*=" bg-emerald-"], .bg-red-50, .bg-rose-100
++  ) {
++    border-color: var(--portal-line);
++    background-color: var(--portal-raised) !important;
++    background-image: none !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    button, .btn, .icon-button, .round-arrow, .close-card, .reactive-chip, .point-pill,
++    .stat-icon, .notification-row > i, .support-options > button > i, .notification-button > span,
++    .settings-switch, .rfid-mode-switch, .activity-kind, .nfc-status
++  ) {
++    border-color: var(--portal-line);
++    background-color: var(--portal-raised) !important;
++    background-image: none !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    button:hover:not(:disabled), .btn:hover, [aria-selected="true"], [aria-current="page"],
++    button.active, button.selected, button[aria-pressed="true"], .settings-switch.on
++  ) {
++    border-color: var(--portal-focus);
++    background-color: #555 !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    .field, .phone-field, .search-box, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
++    select, textarea, option
++  ) {
++    border-color: var(--portal-line);
++    background: var(--portal-control) !important;
++    caret-color: #fff;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(input, textarea)::placeholder {
++    color: #e2e2e2 !important;
++    opacity: 1;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(
++    .modal-backdrop, .card-modal-backdrop, .notification-backdrop, .billing-detail-backdrop,
++    .connect-plus-backdrop, .insight-detail-backdrop
++  ) {
++    background: rgb(0 0 0 / 74%) !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(.loyalty-card, .mini-card, .card-editor-preview) {
++    background: linear-gradient(145deg, #414141, #171717) !important;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(.qr-image-shell, .billing-barcode-preview) {
++    background: white !important;
++  }
++
++  html[data-theme="dark"] .app-dashboard :is(.insights-line-chart, .billing-sales-chart) svg text {
++    fill: #fff;
++  }
++
++  html[data-theme="dark"] body .app-dashboard :is(.billing-barcode-card, .billing-barcode-preview-setting) {
++    border-color: var(--portal-line);
++    background: var(--portal-control);
++  }
++
++  html[data-theme="dark"]:has(.app-dashboard) :is(.app-utility-dock button, .app-last-updated, .cookie-banner) {
++    color: #fff;
++    border-color: var(--portal-line);
++    background: var(--portal-glass);
++  }
++
++  html[data-theme="dark"]:has(.app-dashboard) :is(.app-dashboard, .app-utility-dock) :focus-visible {
++    outline: 2px solid var(--portal-focus);
++    outline-offset: 2px;
++  }
++}
++
++/* The updated page reveals itself from the center of the control that changed it. */
++@keyframes portal-theme-reveal {
++  from { clip-path: circle(0px at var(--theme-reveal-origin)); }
++  to { clip-path: circle(var(--theme-reveal-radius) at var(--theme-reveal-origin)); }
++}
++
++@media (prefers-reduced-motion: no-preference) {
++  html.theme-revealing::view-transition-old(root),
++  html.theme-revealing::view-transition-new(root) {
++    mix-blend-mode: normal;
++    animation: none;
++  }
++
++  html.theme-revealing::view-transition-new(root) {
++    animation: portal-theme-reveal 440ms cubic-bezier(.22, .72, .24, 1) both;
++  }
++
++  :is(.theme-toggle, .appearance-option):active {
++    transform: scale(.98);
++  }
++}

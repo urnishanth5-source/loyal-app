@@ -30,10 +30,6 @@ Deno.test("Plan and support writes enforce admin sessions, ownership and monthly
     }),
     adminClient: () => ({
       rpc: (name: string, args: Record<string, unknown>) => {
-        if (name === "perklyn_publish_cashfree_plan") return { data: {
-          slug: args.p_slug, name: "Base", description: "", draft_monthly_paise: args.p_monthly,
-          draft_annual_paise: args.p_annual, monthly_support_limit: args.p_support, entitlements: args.p_features,
-        } }
         if (name !== "perklyn_submit_business_support" || args.p_owner !== "owner" ||
             args.p_business !== 9 || args.p_limit !== 2) throw new Error("Unexpected support submission")
         return { data: args.p_kind === "custom" || --remaining >= 0 }

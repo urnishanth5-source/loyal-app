@@ -1,5 +1,4 @@
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
-import { isStagingSupabaseUrl, STAGING_SITE_ORIGIN, STAGING_SUPABASE_URL } from "../server/staging_target.ts"
 
 type Action = "order" | "subscription" | "verify" | "webhook"
 type Checkout = {
@@ -22,7 +21,7 @@ class HttpError extends Error {
 const fail = (status: number, message: string): never => { throw new HttpError(status, message) }
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } })
 function database() {
-  return createClient(STAGING_SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+  return createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
     auth: { autoRefreshToken: false, persistSession: false },
   })
 }
@@ -198,8 +197,8 @@ async function start(request: Request, db: Db, input: Json, kind: Checkout["kind
   const amount = Number(checkout.amount_paise) / 100
   const customer = { customer_name: String(account.profile.name || account.merchant.name || "Perklyn test owner").slice(0, 100),
     customer_email: email, customer_phone: phone }
-  const returnUrl = `${STAGING_SITE_ORIGIN}/`
-  const webhookUrl = `${STAGING_SUPABASE_URL}/functions/v1/cashfree-webhook`
+  const returnUrl = "https://www.perklyn.in/"
+  const webhookUrl = `${Deno.env.get("SUPABASE_URL")}/functions/v1/cashfree-webhook`
   const expiry = new Date(Date.parse(checkout.created_at) + 2 * 60 * 60_000).toISOString()
   const entity = kind === "order" ? await cf.request("/orders", {
     order_id: checkout.merchant_id, order_amount: amount, order_currency: "INR",
@@ -304,8 +303,6 @@ async function webhook(request: Request, db: Db, raw: Uint8Array) {
 export function cashfreeHandler(action: Action) {
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") return reply({ error: "Use POST." }, 405)
-    if (!isStagingSupabaseUrl(Deno.env.get("SUPABASE_URL")))
-      return reply({ error: "Cashfree is disabled outside the dedicated Perklyn Sandbox project." }, 503)
     try {
       const raw = await readBody(request)
       const db = database()

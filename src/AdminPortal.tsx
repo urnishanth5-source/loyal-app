@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
-import { projectId, publicAnonKey } from "@/backendConfig"
+import { projectId, publicAnonKey } from "../utils/supabase/info"
 import { countryCallingCodes } from "./countryCallingCodes"
 import { InlineLoading, useForegroundOperation, useLoading, useScreenLoading } from "./loading/PerklynLoading"
 import { SIGN_IN_MINIMUM_MS } from "./loading/progress"
@@ -44,9 +44,9 @@ type AdminCustomer = {
   inactiveDays: number
 }
 
-type CashfreeDiagnostic = {
+type DodoDiagnostic = {
   connected: boolean
-  mode?: "sandbox"
+  mode?: "test" | "live"
   webhookConfigured?: boolean
   checkoutEnabled?: boolean
   mappedCount?: number
@@ -115,10 +115,10 @@ function BusinessFeatureMatrix({ business, busy, onSave }: {
         </span>
       </div>
       <p>{manual
-        ? "Choose Yes or No to save access for this business. Once Cashfree confirms a paid subscription, the business follows that plan automatically."
+        ? "Choose Yes or No to save access for this business. Code accounts keep these settings unless converted to a paid plan."
         : subscription.tierName
           ? "This business follows its subscription plan. To change the plan’s features for all subscribers, go to Admin → Payments."
-          : "Cashfree will apply the selected plan once it confirms payment. The settings shown are the business’s current allowances."}
+          : "The selected plan applies when Cashfree confirms payment. The settings shown are the business’s current allowances."}
       </p>
       {(business.paused || !subscription.effectiveAccess) && <p className="font-semibold">Business access is restricted. The settings below do not override that restriction.</p>}
       <table className="w-full table-fixed text-left">
@@ -175,7 +175,7 @@ function PlanEditor({ plan, onSaved }: { plan: PlanSettings; onSaved: (plan: Pla
       })
       onSaved(saved)
       setFeedback(monthly !== plan.monthly || annual !== plan.annual
-        ? "Saved. New checkouts use these prices. Existing subscriptions keep their agreed rates."
+        ? "Saved. Link matching INR products to enable checkout at the new prices."
         : "Plan settings saved.")
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : "Unable to save plan settings.")
@@ -221,7 +221,7 @@ function PlanAdministration({ onSaved }: { onSaved: () => void }) {
   }, [revision])
   return <section className="my-4 grid gap-3 rounded-2xl bg-[#faf6fc] p-4 text-sm text-[#2c104f] sm:p-6" aria-label="Plan pricing and features">
     <h2 className="text-2xl font-extrabold">Plan pricing and features</h2>
-    <p>Save a plan to update public prices, included features, and support allowances. Feature changes apply to businesses on that plan automatically. New checkouts use the saved prices; existing monthly mandates keep their agreed rate. Code-created businesses use the individual controls in Business accounts.</p>
+    <p>Cashfree uses the existing published INR rates, including tax. Saving a draft price does not publish it for checkout. Coordinate price changes with billing support so existing subscriptions keep their rates.</p>
     {message && <div role="status">{message}</div>}
     {message && plans.length === 0 && message !== "Loading plan settings…" && <button type="button" className={`${panelButton} justify-self-start`}
       onClick={() => { setMessage("Loading plan settings…"); setRevision(revision + 1) }}>Try again</button>}
@@ -249,8 +249,10 @@ export default function AdminPortal() {
     if (selectedBusinessId !== null && dialog && !dialog.open) dialog.showModal()
   }, [selectedBusinessId])
   const [message, setMessage] = useState("")
-  const [cashfreeDiagnostic, setCashfreeDiagnostic] = useState<CashfreeDiagnostic | null>(null)
-  const [testingCashfree, setTestingCashfree] = useState(false)
+  const [dodoDiagnostic, setDodoDiagnostic] = useState<DodoDiagnostic | null>(null)
+  const [testingDodo, setTestingDodo] = useState(false)
+  const [cashfreeStatus, setCashfreeStatus] = useState<{ checkoutEnabled: boolean; pilot?: boolean; review: { merchant_id: string }[] } | null>(null)
+  const [checkingCashfree, setCheckingCashfree] = useState(false)
   const [loading, setLoading] = useState(false)
   const [restoring, setRestoring] = useState(() => Boolean(sessionStorage.getItem(sessionKey)))
   const startLoading = useLoading()
@@ -304,24 +306,36 @@ export default function AdminPortal() {
     }
   }
 
-  const testCashfreeConnection = async () => {
-    setTestingCashfree(true)
-    setCashfreeDiagnostic(null)
+  const testDodoConnection = async () => {
+    setTestingDodo(true)
+    setDodoDiagnostic(null)
     try {
-      setCashfreeDiagnostic(await adminRequest<CashfreeDiagnostic>("/admin/cashfree-status"))
+      setDodoDiagnostic(await adminRequest<DodoDiagnostic>("/admin/dodo-status"))
     } catch (error) {
-      setCashfreeDiagnostic({
+      setDodoDiagnostic({
         connected: false,
         error:
           error instanceof Error
             ? error.message
-            : "Unable to test Cashfree connection.",
+            : "Unable to test Dodo connection.",
       })
     } finally {
-      setTestingCashfree(false)
+      setTestingDodo(false)
     }
   }
 
+  const checkCashfree = async () => {
+    setCheckingCashfree(true)
+    setMessage("")
+    try {
+      setCashfreeStatus(await adminRequest<NonNullable<typeof cashfreeStatus>>("/admin/cashfree-status"))
+    } catch (error) {
+      setCashfreeStatus(null)
+      setMessage(error instanceof Error ? error.message : "Unable to read Cashfree status.")
+    } finally {
+      setCheckingCashfree(false)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -808,7 +822,7 @@ export default function AdminPortal() {
                 ? "Business access control"
                 : view === "customers"
                   ? "Customer activity"
-                  : "Cashfree Payments subscriptions"}
+                  : "Cashfree billing"}
             </div>
             <h1>
               {view === "businesses"
@@ -822,7 +836,7 @@ export default function AdminPortal() {
                 ? "Pause accounts, convert code businesses to paid mode, and manage overrides."
                 : view === "customers"
                   ? "Review account age and the number of days since each customer last logged in."
-                  : "Manage Cashfree Sandbox pricing and automatic plan access."}
+                  : "Review Cashfree checkout availability, payment exceptions, and plan access."}
             </p>
           </div>
           <div className="admin-summary">
@@ -858,7 +872,10 @@ export default function AdminPortal() {
               </>
             ) : (
               <>
-                <span><b>Sandbox</b>Cashfree payments</span>
+                <span>
+                  <b>{dodoDiagnostic?.mappedCount ?? "—"}</b>
+                  Linked products
+                </span>
               </>
             )}
           </div>
@@ -891,36 +908,53 @@ export default function AdminPortal() {
           <>
             <section
               className={`admin-payment-diagnostic ${
-                cashfreeDiagnostic
-                  ? cashfreeDiagnostic.connected
+                dodoDiagnostic
+                  ? dodoDiagnostic.connected
                     ? "is-connected"
                     : "is-error"
                   : ""
               }`}
             >
               <div>
-                <span>Cashfree Payments connection</span>
+                <span>Legacy Dodo audit</span>
                 <b>
-                  {cashfreeDiagnostic
-                    ? cashfreeDiagnostic.connected
-                      ? "Sandbox configured"
-                      : "Setup needed"
+                  {dodoDiagnostic
+                    ? dodoDiagnostic.connected
+                      ? "Authentication successful"
+                      : "Authentication needs attention"
                     : "Test the credentials loaded by the Edge Function"}
                 </b>
-                {cashfreeDiagnostic && (
+                {dodoDiagnostic && (
                   <div role="status" className="grid gap-2">
-                    <small>{cashfreeDiagnostic.mode?.toUpperCase()} · Checkout {cashfreeDiagnostic.checkoutEnabled ? "enabled" : "disabled"}</small>
-                    <small>{cashfreeDiagnostic.error || "Cashfree Sandbox checkout is enabled."}</small>
+                    <small>{dodoDiagnostic.mode?.toUpperCase() ?? "Unknown mode"} · New checkout retired · Webhook secret {dodoDiagnostic.webhookConfigured ? "configured" : "missing"}</small>
+                    <small>{dodoDiagnostic.error || `${dodoDiagnostic.mappedCount ?? 0} linked products · ${dodoDiagnostic.unmappedCount ?? 0} INR prices missing a product`}</small>
+                    {dodoDiagnostic.failedEvents?.map((event) => (
+                      <small key={event.event_id}>Webhook awaiting review: {event.event_type} · {event.event_id}</small>
+                    ))}
+                    {dodoDiagnostic.unfinished?.map((item) => (
+                      <small key={item.id}>Paid signup not completed: {item.provider_subscription_id} · Attempt {item.id}</small>
+                    ))}
+                    {dodoDiagnostic.unresolved?.map((item) => (
+                      <small key={item.id}>Checkout creation needs review: {item.id}</small>
+                    ))}
                   </div>
                 )}
               </div>
               <div className="flex! flex-wrap gap-2!">
-                <button type="button" disabled={testingCashfree} onClick={testCashfreeConnection}>
-                  {testingCashfree ? <InlineLoading label="Checking configuration" /> : "Check setup"}
+                <button type="button" disabled={testingDodo} onClick={testDodoConnection}>
+                  {testingDodo ? <InlineLoading label="Checking legacy payments" /> : "Check legacy payments"}
                 </button>
               </div>
             </section>
-            <PlanAdministration onSaved={() => setCashfreeDiagnostic(null)} />
+            <section className="admin-payment-diagnostic">
+              <div>
+                <span>Cashfree production</span>
+                <b role="status">{cashfreeStatus ? (cashfreeStatus.checkoutEnabled ? "Public checkout enabled" : cashfreeStatus.pilot ? "Restricted owner pilot" : "New checkout disabled") : "Read the checkout gate and payment exceptions"}</b>
+                {cashfreeStatus?.review.map(item => <small key={item.merchant_id}>Needs review: {item.merchant_id}</small>)}
+              </div>
+              <button type="button" disabled={checkingCashfree} onClick={checkCashfree}>{checkingCashfree ? "Checking…" : "Check Cashfree status"}</button>
+            </section>
+            <PlanAdministration onSaved={() => setDodoDiagnostic(null)} />
             <a href="/pricing" className="inline-flex min-h-11 items-center rounded px-2 text-sm font-bold text-white underline focus-visible:outline-2">View public pricing</a>
           </>
         ) : view === "businesses" ? (

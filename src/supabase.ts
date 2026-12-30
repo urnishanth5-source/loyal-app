@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { projectId, publicAnonKey } from "@/backendConfig";
+import { projectId, publicAnonKey } from "../utils/supabase/info";
 
 const globalSupabase = globalThis as unknown as {
   loyaltyHubSupabase?: SupabaseClient;
@@ -21,14 +21,6 @@ export const supabase = globalSupabase.loyaltyHubSupabase ?? createClient(
 globalSupabase.loyaltyHubSupabase = supabase;
 
 const apiBase = `https://${projectId}.supabase.co/functions/v1/make-server-3a123995`;
-export class ApiRequestError extends Error {
-  body: unknown;
-  constructor(message: string, public status?: number, public network = false, public details?: unknown) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.body = details;
-  }
-}
 const deviceStorageKey = "perklyn-device-id";
 let fallbackDeviceId = crypto.randomUUID();
 
@@ -141,7 +133,7 @@ async function request<T>(path: string, authorization: string, options: RequestI
       headers,
     });
   } catch {
-    throw new ApiRequestError("Unable to reach the deployed Perklyn server. Redeploy the Supabase Edge Function from Make Settings, then try again.", undefined, true);
+    throw new Error("Unable to reach the deployed Perklyn server. Redeploy the Supabase Edge Function from Make Settings, then try again.");
   }
   const responseText = await response.text();
   const body = (() => {
@@ -155,8 +147,8 @@ async function request<T>(path: string, authorization: string, options: RequestI
     (response.status === 404 && (body.code === "NOT_FOUND" || responseText.includes("Not Found"))) ||
     (response.status === 520 && responseText.includes("Origin is disallowed"))
   ) {
-    throw new ApiRequestError("The deployed Perklyn server is out of date. Redeploy the Supabase edge function from Make Settings, then try again.", response.status, false, body);
+    throw Object.assign(new Error("The deployed Perklyn server is out of date. Redeploy the Supabase edge function from Make Settings, then try again."), { status: response.status, body });
   }
-  if (!response.ok) throw new ApiRequestError(body.error ?? body.message ?? "The server request failed.", response.status, false, body);
+  if (!response.ok) throw Object.assign(new Error(body.error ?? body.message ?? "The server request failed."), { status: response.status, body });
   return body as T;
 }

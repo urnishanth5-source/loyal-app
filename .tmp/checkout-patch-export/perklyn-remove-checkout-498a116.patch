@@ -1,0 +1,1242 @@
+From 498a11618c34f5fccdfa69b0f90b3d378ef4aa72 Mon Sep 17 00:00:00 2001
+From: Figma Make <noreply@figma.com>
+Date: Wed, 30 Dec 2026 11:27:16 +0000
+Subject: [PATCH] Retire online Perklyn plan checkout
+
+---
+ src/App.tsx                                   | 447 +++---------------
+ src/cashfreeCheckout.ts                       |  50 --
+ .../functions/create-cashfree-order/index.ts  |   3 +-
+ .../create-cashfree-subscription/index.ts     |   3 +-
+ supabase/functions/server/cashfree_live.ts    |   5 +-
+ .../functions/server/cashfree_routes.test.ts  |  69 +++
+ supabase/functions/server/cashfree_routes.ts  | 113 +----
+ supabase/functions/server/dodo_routes.ts      |   6 +-
+ supabase/functions/server/index.tsx           |  66 +--
+ 9 files changed, 168 insertions(+), 594 deletions(-)
+ delete mode 100644 src/cashfreeCheckout.ts
+ create mode 100644 supabase/functions/server/cashfree_routes.test.ts
+
+diff --git a/src/App.tsx b/src/App.tsx
+index d4cb7ff..05ab948 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -22,7 +22,6 @@ import { deliveryStatusLabel, RewardDeliveryForm, RewardDeliveryInbox, type Deli
+ import AccountsWorkspace from "./billing/AccountsWorkspace"
+ import { billingIntervals, catalogInterval, catalogPlan, planFeatures, subscriptionCatalog, type BillingInterval, type PlanSettings } from "../supabase/functions/server/subscription_catalog"
+ import BusinessSupport from "./BusinessSupport"
+-import { openCashfree, type CashfreeCheckout, type CashfreeKind } from "./cashfreeCheckout"
+ import { countryCallingCodes } from "./countryCallingCodes"
+ import {
+   currentDeviceIsSubscribed,
+@@ -48,20 +47,6 @@ import {
+ type Portal = "signin" | "business" | "customer"
+ const ownerApiRequest = apiRequest
+ type Role = "customer" | "business"
+-type SubscriptionTier = {
+-  id: string
+-  slug: string
+-  name: string
+-  description: string
+-  entitlements: string[]
+-  annualBillingMonths?: number
+-  prices: {
+-    id: string
+-    interval: "monthly" | "annual"
+-    amountPaise: number
+-    currency: string
+-  }[]
+-}
+ const formatSubscriptionPrice = (minorUnits: number, currency = "INR") =>
+   new Intl.NumberFormat("en-IN", {
+     style: "currency",
+@@ -74,9 +59,12 @@ const requestedPlan = () => {
+   const interval = params.get("interval")
+   return plan && catalogInterval(interval) ? { slug: plan.slug, interval } : null
+ }
+-const inrTiers = (tiers: SubscriptionTier[]) => tiers
+-  .map((tier) => ({ ...tier, prices: tier.prices.filter((price) => price.currency === "INR") }))
+-  .filter((tier) => tier.prices.length > 0)
++type PriorPayment = {
++  attemptId?: string
++  reference?: string
++  kind?: "order" | "subscription"
++  status: "none" | "authorized" | "pending" | "paid" | "consumed" | "failed" | "review"
++}
+ const paidSignupKey = "perklyn-cashfree-signup-token"
+ const businessCheckoutKey = (id: number) => `perklyn-cashfree-business-${id}`
+ const cashfreeReturnFlow = () => new URLSearchParams(window.location.search).get("cashfree_return")
+@@ -89,24 +77,6 @@ const clearCashfreeReturn = () => {
+   window.history.replaceState(window.history.state, "", url)
+ }
+ 
+-function CashfreePaymentOption({ interval, kind, change }: { interval?: BillingInterval; kind: CashfreeKind; change: (kind: CashfreeKind) => void }) {
+-  if (!interval) return null
+-  return <div className="grid gap-2">
+-    {interval === "monthly" && <label className="field-label">
+-      Payment option
+-      <select className="field min-h-11" value={kind} onChange={event => change(event.target.value === "subscription" ? "subscription" : "order")}>
+-        <option value="order">One-time payment</option>
+-        <option value="subscription">Automatic monthly renewal</option>
+-      </select>
+-    </label>}
+-    <p className="subscription-signup-note">
+-      {interval === "monthly" && kind === "subscription"
+-        ? "Authorise a refundable ₹1 mandate check. The first plan charge is scheduled about a day after checkout starts, then monthly at the listed price. Access starts only after the plan charge succeeds. Cancel future payments in billing settings."
+-        : `Pay once for ${interval === "monthly" ? "one month" : "one year"} of access. No automatic renewal.`}
+-    </p>
+-  </div>
+-}
+-
+ type Profile = {
+   name: string
+   phone: string
+@@ -141,9 +111,7 @@ type BusinessSubscription = {
+   currency?: string
+   tierPriceId?: string
+   accessOverride?: string
+-  cashfreeBilling?: CashfreeKind | null
+   cashfreeRenewing?: boolean
+-  canStartCheckout?: boolean
+ }
+ 
+ type Business = {
+@@ -530,13 +498,11 @@ function Brand({ light = false }: { light?: boolean }) {
+ function PricingPage() {
+   const [interval, setInterval] = useState<BillingInterval>("monthly")
+   const [plans, setPlans] = useState<readonly PlanSettings[]>(subscriptionCatalog)
+-  const [loadingPlans, setLoadingPlans] = useState(true)
+   useEffect(() => {
+     const controller = new AbortController()
+     apiRequest<{ plans?: PlanSettings[] }>("/subscription/tiers", { signal: controller.signal })
+       .then(({ plans }) => { if (plans?.length && !controller.signal.aborted) setPlans(plans) })
+       .catch(() => {})
+-      .finally(() => { if (!controller.signal.aborted) setLoadingPlans(false) })
+     return () => controller.abort()
+   }, [])
+   const focus = "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#7b23c7]"
+@@ -551,7 +517,7 @@ function PricingPage() {
+           <p className="text-sm font-extrabold uppercase tracking-[.18em] text-[#682594]">Perklyn for businesses</p>
+           <h1 id="pricing-title" className="mt-3 text-4xl font-extrabold leading-[1.08] tracking-[-.055em] sm:text-6xl">A plan for every stage</h1>
+           <p className="mx-auto mt-4 max-w-lg text-base leading-relaxed text-[#574363]">Start with loyalty rewards, then add billing and business tools as you grow.</p>
+-          <div className="mt-7 inline-flex max-w-full flex-wrap justify-center gap-1 rounded-2xl border border-[#e6d7ef] bg-white p-1" role="group" aria-label="Billing frequency">
++          <div className="mt-7 inline-flex max-w-full flex-wrap justify-center gap-1 rounded-2xl border border-[#e6d7ef] bg-white p-1" role="group" aria-label="Price period">
+             {billingIntervals.map((option) => (
+               <button type="button" key={option} aria-pressed={interval === option} onClick={() => setInterval(option)}
+                 className={`min-h-11 rounded-xl px-4 text-sm font-bold capitalize ${interval === option ? "bg-[#622392] text-white" : "text-[#574363] hover:bg-[#f3eaf8]"} ${focus}`}>
+@@ -589,16 +555,14 @@ function PricingPage() {
+                     {plan.supportLimit} free support {plan.supportLimit === 1 ? "request" : "requests"} per month
+                   </li>}
+                 </ul>
+-                {plan.available?.includes(interval) ? <a className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-bold ${featured ? "bg-white text-[#481452] hover:bg-[#f8d8ee] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ffc0e5]" : `border border-[#cdb1de] text-[#582082] hover:bg-[#f3eaf8] ${focus}`}`}
+-                  href={`/?plan=${plan.slug}&interval=${interval}`}>Choose {plan.name}</a>
+-                  : <p className={`mt-6 flex min-h-11 items-center justify-center rounded-xl px-4 text-center text-sm font-semibold ${featured ? "bg-[#481961] text-[#f0e3f7]" : "bg-[#f1e5f8] text-[#574363]"}`} role="status">
+-                    {loadingPlans ? "Checking availability…" : "Online checkout unavailable"}
+-                  </p>}
+               </article>
+             )
+           })}
+         </div>
+-        <p className="mx-auto mt-6 text-center text-sm leading-relaxed text-[#574363]">Prices are in Indian rupees. Any applicable tax is shown before payment. Subscriptions renew automatically until cancelled.</p>
++        <div className="mx-auto mt-8 max-w-xl text-center text-sm leading-relaxed text-[#574363]">
++          <p>Prices are in Indian rupees. Businesses join Perklyn with a private access code.</p>
++          <a href="mailto:nishanth@perklyn.in?subject=Perklyn%20business%20access" className={`mt-2 inline-flex min-h-11 items-center rounded-lg px-3 font-bold text-[#5f258d] underline ${focus}`}>Contact Perklyn</a>
++        </div>
+       </main>
+     </div>
+   )
+@@ -1382,16 +1346,6 @@ function SignIn({
+   const [showRecovery, setShowRecovery] = useState(false)
+   const [authorizationCode, setAuthorizationCode] = useState("")
+   const [authorizationError, setAuthorizationError] = useState("")
+-  const [signupMethod, setSignupMethod] = useState<"subscription" | "code">(
+-    "subscription",
+-  )
+-  const [subscriptionTiers, setSubscriptionTiers] = useState<
+-    SubscriptionTier[]
+-  >([])
+-  const [selectedTierPriceId, setSelectedTierPriceId] = useState("")
+-  const [signupPayment, setSignupPayment] = useState<CashfreeKind>("order")
+-  const signupInterval = subscriptionTiers.flatMap(tier => tier.prices).find(price => price.id === selectedTierPriceId)?.interval
+-  const [tiersLoading, setTiersLoading] = useState(false)
+   const [paidSignupResumeToken, setPaidSignupResumeToken] = useState("")
+   const [accountName, setAccountName] = useState("")
+   const [businessName, setBusinessName] = useState("")
+@@ -1409,8 +1363,7 @@ function SignIn({
+   const [emailCodeError, setEmailCodeError] = useState("")
+   const [codeClock, setCodeClock] = useState(0)
+   const codeInput = useRef<HTMLInputElement>(null)
+-  const needsEmailCode = showSignup && (role === "customer" || (role === "business" &&
+-    (signupMethod === "code" || Boolean(paidSignupResumeToken))))
++  const needsEmailCode = showSignup && role !== null
+   const emailCodeScope = JSON.stringify([role, phone.replace(/\D/g, ""), email.trim().toLowerCase()])
+   const activeEmailChallenge = needsEmailCode && emailChallenge?.scope === emailCodeScope ? emailChallenge : null
+   const resendSeconds = activeEmailChallenge ? Math.max(0, Math.ceil((activeEmailChallenge.resendAt - codeClock) / 1000)) : 0
+@@ -1426,33 +1379,6 @@ function SignIn({
+     return () => window.clearInterval(clock)
+   }, [activeEmailChallenge])
+   const [mascotBlink, setMascotBlink] = useState(0)
+-  useEffect(() => {
+-    if (role !== "business" || !showSignup) return
+-    setTiersLoading(true)
+-    apiRequest<{ tiers: SubscriptionTier[] }>("/subscription/tiers")
+-      .then(({ tiers: responseTiers }) => {
+-        const tiers = inrTiers(responseTiers)
+-        setSubscriptionTiers(tiers)
+-        const requested = requestedPlan()
+-        const price = requested
+-          ? tiers.find((tier) => tier.slug === requested.slug)?.prices.find((item) => item.interval === requested.interval)
+-          : tiers.flatMap((tier) => tier.prices)[0]
+-        setSelectedTierPriceId(price?.id ?? "")
+-        setSignupMethod(tiers.length || localStorage.getItem(paidSignupKey) ? "subscription" : "code")
+-        if (requested && !price) setAuthMessage("The selected plan isn’t available for checkout yet.")
+-      })
+-      .catch((error) => {
+-        if (!localStorage.getItem(paidSignupKey)) setSignupMethod("code")
+-        setAuthMessage(
+-          error instanceof Error
+-            ? error.message
+-            : "Unable to load subscription plans.",
+-        )
+-      })
+-      .finally(() => setTiersLoading(false))
+-  }, [role, showSignup])
+-  const [signupCanResume, setSignupCanResume] = useState(false)
+-  const [retrySignupSetup, setRetrySignupSetup] = useState(false)
+   const [checkingSignupPayment, setCheckingSignupPayment] = useState(false)
+   const [hasPendingSignup, setHasPendingSignup] = useState(() => Boolean(localStorage.getItem(paidSignupKey)))
+   const refreshSignup = async () => {
+@@ -1460,56 +1386,39 @@ function SignIn({
+     if (!token) return false
+     setCheckingSignupPayment(true)
+     try {
+-      const pending = await apiRequest<CashfreeCheckout & {
++      const pending = await apiRequest<PriorPayment & {
+         ownerName?: string; businessName?: string; email?: string; phone?: string
+       }>("/cashfree/business-signup/status", { method: "POST", body: JSON.stringify({ token }) })
+-      setRetrySignupSetup(false)
+-      setSignupCanResume(pending.status === "pending" && pending.canResume === true)
+       if (pending.status === "paid") {
+         setAccountName(pending.ownerName ?? "")
+         setBusinessName(pending.businessName ?? "")
+         setEmail(pending.email ?? "")
+         setPhone(`+${pending.phone}`)
+-        setSignupMethod("subscription")
+         setPaidSignupResumeToken(token)
+         setAuthMessage("Payment confirmed. Set or re-enter your password to finish creating the account.")
+       } else if (pending.status === "failed" || pending.status === "consumed") {
+         localStorage.removeItem(paidSignupKey)
+         setHasPendingSignup(false)
+         clearCashfreeReturn()
+-        setAuthMessage(pending.status === "failed" ? "The checkout is closed. You can start a new one." : "This signup is complete. Sign in to continue.")
++        setAuthMessage(pending.status === "failed" ? "The previous signup is closed. You can continue with a private access code." : "This signup is complete. Sign in to continue.")
+       } else {
+         setAuthMessage(pending.status === "authorized"
+           ? `Mandate authorised. Account setup will continue after the first plan payment. Reference: ${pending.reference}.`
+           : pending.status === "review"
+             ? `Contact support with ${pending.reference}; do not pay again.`
+-            : `Cashfree hasn't confirmed payment yet. Check again or resume your existing checkout. Reference: ${pending.reference}.`)
++            : `The previous payment hasn't been confirmed. Contact support if you were charged. Reference: ${pending.reference}.`)
+         return pending.status === "pending"
+       }
+       return false
+     } catch (error) {
+       if ((error as { status?: number })?.status === 404) {
+-        setSignupCanResume(false)
+-        setRetrySignupSetup(true)
+-        setAuthMessage("No checkout was found on this device. If you have a receipt, contact support. Otherwise, re-enter your details and retry setup.")
++        setAuthMessage("No prior signup was found on this device. If you have a receipt, contact support. You can also sign up with a private access code.")
+         return false
+       }
+       setAuthMessage(error instanceof Error ? error.message : "Unable to check payment. If you already paid, do not pay again; contact support with your receipt.")
+       return false
+     } finally { setCheckingSignupPayment(false) }
+   }
+-  const resumeSignup = async () => {
+-    const token = localStorage.getItem(paidSignupKey)
+-    if (!token) return
+-    setCheckingSignupPayment(true)
+-    try {
+-      const checkout = await apiRequest<CashfreeCheckout>("/cashfree/business-signup/resume", { method: "POST", body: JSON.stringify({ token }) })
+-      if (checkout.sessionId) await openCashfree(checkout)
+-      await refreshSignup()
+-    } catch (error) {
+-      setAuthMessage(error instanceof Error ? error.message : "Could not resume checkout. Check status before trying again.")
+-    } finally { setCheckingSignupPayment(false) }
+-  }
+   useEffect(() => {
+     if (cashfreeReturnFlow() === "signup" && !localStorage.getItem(paidSignupKey))
+       setAuthMessage(`This device cannot resume your signup. If you paid, contact support with ${/^pkcfl_[a-f0-9]{32}$/.test(cashfreeReturnRef()) ? cashfreeReturnRef() : "your Cashfree receipt"} before paying again.`)
+@@ -1553,7 +1462,7 @@ function SignIn({
+ 
+   const submit = async (event: FormEvent) => {
+     event.preventDefault()
+-    if (!role || submitting || (needsEmailCode && emailCodeSending)) return
++    if (!role || submitting || checkingSignupPayment || (needsEmailCode && emailCodeSending)) return
+     setAuthorizationError("")
+     setAuthMessage("")
+     if (needsEmailCode && (!activeEmailChallenge || !/^\d{6}$/.test(emailCode))) {
+@@ -1564,66 +1473,28 @@ function SignIn({
+     const emailVerification = activeEmailChallenge ? { emailChallengeId: activeEmailChallenge.id, emailCode } : {}
+     setSubmitting(true)
+     try {
+-      if (
+-        showSignup &&
+-        role === "business" &&
+-        signupMethod === "subscription"
+-      ) {
+-        if (paidSignupResumeToken) {
+-          await apiRequest("/cashfree/business-signup/complete", {
+-            method: "POST",
+-            body: JSON.stringify({
+-              token: paidSignupResumeToken,
+-              password,
+-              ...emailVerification,
+-            }),
+-          })
+-          localStorage.removeItem(paidSignupKey)
+-          setHasPendingSignup(false)
+-          clearCashfreeReturn()
+-          setPaidSignupResumeToken("")
+-          const result = await onEnter(role, false, {
+-            name: accountName.trim(),
+-            businessName: businessName.trim(),
+-            phone,
+-            email: email.trim(),
++      if (showSignup && role === "business" && paidSignupResumeToken) {
++        await apiRequest("/cashfree/business-signup/complete", {
++          method: "POST",
++          body: JSON.stringify({
++            token: paidSignupResumeToken,
+             password,
+-            authorizationCode: "",
+-          }, true)
+-          if (!result.ok)
+-            setAuthMessage(
+-              result.message ?? "Unable to sign in after payment.",
+-            )
+-          return
+-        }
+-        if (hasPendingSignup && !retrySignupSetup) {
+-          await refreshSignup()
+-          return
+-        }
+-        if (!selectedTierPriceId)
+-          throw new Error("Choose a business plan.")
+-        const token = localStorage.getItem(paidSignupKey) ?? `${crypto.randomUUID()}.${crypto.randomUUID()}`
+-        localStorage.setItem(paidSignupKey, token)
+-        setHasPendingSignup(true)
+-        let checkout: CashfreeCheckout
+-        try {
+-          checkout = await apiRequest<CashfreeCheckout>("/cashfree/business-signup/preflight", {
+-            method: "POST",
+-            body: JSON.stringify({ name: accountName.trim(), businessName: businessName.trim(), phone, token,
+-              email: email.trim(), tierPriceId: selectedTierPriceId, kind: signupInterval === "monthly" ? signupPayment : "order" }),
+-          })
+-        } catch (error) {
+-          if ((error as { status?: number })?.status === 400 || (error as { status?: number })?.status === 429) {
+-            localStorage.removeItem(paidSignupKey)
+-            setHasPendingSignup(false)
+-          } else {
+-            setSignupCanResume(true)
+-            void refreshSignup()
+-          }
+-          throw error
+-        }
+-        setSignupCanResume(true)
+-        await openCashfree(checkout)
++            ...emailVerification,
++          }),
++        })
++        localStorage.removeItem(paidSignupKey)
++        setHasPendingSignup(false)
++        clearCashfreeReturn()
++        setPaidSignupResumeToken("")
++        const result = await onEnter(role, false, {
++          name: accountName.trim(),
++          businessName: businessName.trim(),
++          phone,
++          email: email.trim(),
++          password,
++          authorizationCode: "",
++        }, true)
++        if (!result.ok) setAuthMessage(result.message ?? "Unable to sign in after account setup.")
+         return
+       }
+       const result = await onEnter(role, showSignup, {
+@@ -1679,9 +1550,6 @@ function SignIn({
+     setEmailChallenge(null)
+     setEmailCode("")
+     setEmailCodeError("")
+-    setSubscriptionTiers([])
+-    setSelectedTierPriceId("")
+-    setSignupMethod("subscription")
+     setPaidSignupResumeToken("")
+   }
+ 
+@@ -2123,7 +1991,7 @@ function SignIn({
+                       placeholder="you@example.com"
+                     />
+                     <span className="field-help">
+-                      {needsEmailCode ? "We’ll send a one-time code to verify this email. You won’t need a code to sign in." : "You’ll verify this email when you finish creating your account after checkout."}
++                      We’ll send a one-time code to verify this email. You won’t need a code to sign in.
+                     </span>
+                   </label>
+                 )}
+@@ -2144,7 +2012,7 @@ function SignIn({
+                     {emailCodeError && <p role="alert">{emailCodeError}</p>}
+                   </fieldset>
+                 )}
+-                {(!showSignup || role !== "business" || signupMethod === "code" || paidSignupResumeToken) && <label className="field-label">
++                <label className="field-label">
+                   Password
+                   <div className="password-field">
+                     <input
+@@ -2174,117 +2042,22 @@ function SignIn({
+                       <span>{showPassword ? "Hide" : "Show"}</span>
+                     </button>
+                   </div>
+-                </label>}
++                </label>
+                 {showSignup && role === "business" && (
+                   <div className="subscription-signup">
+                     <a className="inline-flex min-h-11 items-center self-start rounded text-sm font-bold text-[#662392] underline underline-offset-4 focus-visible:outline-2" href="/pricing">Compare business plans</a>
+-                    {signupMethod === "subscription" && (
+-                      <p className="subscription-signup-note">
+-                        Secure checkout by Cashfree. The listed price includes applicable tax.
+-                      </p>
+-                    )}
+                     {hasPendingSignup && !paidSignupResumeToken && (
+-                      <div className="grid gap-2">
+-                        <Button type="button" variant="secondary" disabled={checkingSignupPayment} onClick={() => void refreshSignup()}>
+-                          {checkingSignupPayment ? "Checking payment…" : "Check payment status"}
+-                        </Button>
+-                        {signupCanResume && (
+-                          <Button type="button" variant="secondary" disabled={checkingSignupPayment} onClick={() => void resumeSignup()}>
+-                            Resume Cashfree checkout
+-                          </Button>
+-                        )}
+-                      </div>
+-                    )}
+-                    {signupMethod === "subscription" && (!hasPendingSignup || retrySignupSetup) && !paidSignupResumeToken &&
+-                      <CashfreePaymentOption interval={signupInterval} kind={signupPayment} change={setSignupPayment} />}
+-                    {subscriptionTiers.length > 0 && !paidSignupResumeToken && (
+-                      <div className="subscription-signup-methods">
+-                        <button
+-                          type="button"
+-                          className={
+-                            signupMethod === "subscription" ? "active" : ""
+-                          }
+-                          onClick={() => setSignupMethod("subscription")}
+-                        >
+-                          Sign up online
+-                        </button>
+-                        <button
+-                          type="button"
+-                          className={signupMethod === "code" ? "active" : ""}
+-                          onClick={() => setSignupMethod("code")}
+-                        >
+-                          I have an access code
+-                        </button>
+-                      </div>
+-                    )}
+-                    {tiersLoading && (
+-                      <div className="subscription-signup-note">
+-                        <InlineLoading label="Loading subscription plans" />
+-                      </div>
+-                    )}
+-                    {!tiersLoading && subscriptionTiers.length === 0 && (
+-                      <div className="subscription-signup-note">
+-                        Online subscriptions are coming soon. Businesses with a
+-                        private access code can continue below.
+-                      </div>
++                      <Button type="button" variant="secondary" disabled={checkingSignupPayment} onClick={() => void refreshSignup()}>
++                        {checkingSignupPayment ? "Checking signup…" : "Check a previous signup"}
++                      </Button>
+                     )}
+-                    {signupMethod === "subscription" && !paidSignupResumeToken &&
+-                      subscriptionTiers.length > 0 && (
+-                        <div className="subscription-tier-options">
+-                          {subscriptionTiers.flatMap((tier) =>
+-                            tier.prices.map((price) => (
+-                              <button
+-                                type="button"
+-                                key={price.id}
+-                                className={
+-                                  selectedTierPriceId === price.id
+-                                    ? "active"
+-                                    : ""
+-                                }
+-                                onClick={() =>
+-                                  setSelectedTierPriceId(price.id)
+-                                }
+-                              >
+-                                <span>
+-                                  <span className="subscription-tier-heading"><b>{tier.name}</b></span>
+-                                  <small>
+-                                    {tier.description ||
+-                                      tier.entitlements.join(" · ")}
+-                                  </small>
+-                                  {price.interval === "annual" &&
+-                                    tier.annualBillingMonths === 10 && (
+-                                      <small className="subscription-tier-saving">
+-                                        Pay for 10 months · get 2 months free
+-                                      </small>
+-                                    )}
+-                                </span>
+-                                <strong>
+-                                  {formatSubscriptionPrice(
+-                                    price.amountPaise,
+-                                    price.currency,
+-                                  )}
+-                                  <small>
+-                                    /{price.interval === "monthly" ? "mo" : "yr"}
+-                                  </small>
+-                                </strong>
+-                              </button>
+-                            )),
+-                          )}
+-                          <small className="subscription-tax-note">
+-                            Any applicable tax is shown at checkout. Renews automatically until cancelled.
+-                          </small>
+-                        </div>
+-                      )}
+                   </div>
+                 )}
+-                {showSignup && role === "business" && (
+-                  <label
+-                    className="field-label"
+-                    hidden={signupMethod === "subscription"}
+-                  >
++                {showSignup && role === "business" && !paidSignupResumeToken && (
++                  <label className="field-label">
+                     Business authorization code
+                     <input
+-                      required={signupMethod === "code"}
++                      required
+                       className={`field ${
+                         authorizationError ? "field-error" : ""
+                       }`}
+@@ -2330,7 +2103,7 @@ function SignIn({
+                   </div>
+                 )}
+                 <Button
+-                  disabled={submitting || (needsEmailCode && emailCodeSending) || (showSignup && role === "business" && signupMethod === "subscription" && hasPendingSignup && !retrySignupSetup && !paidSignupResumeToken)}
++                  disabled={submitting || checkingSignupPayment || (needsEmailCode && emailCodeSending)}
+                   type="submit"
+                   className={`w-full justify-center py-4 ${
+                     showSignup ? "" : "auth-signin-button"
+@@ -2339,10 +2112,7 @@ function SignIn({
+                   {submitting
+                     ? <InlineLoading label={showSignup ? "Preparing account" : "Signing in"} />
+                     : showSignup
+-                      ? role === "business" &&
+-                        signupMethod === "subscription"
+-                        ? paidSignupResumeToken ? "Finish creating account" : "Continue to Cashfree"
+-                        : `Create ${role} account`
++                      ? role === "business" && paidSignupResumeToken ? "Finish creating account" : `Create ${role} account`
+                       : `Sign in as ${role}`}{" "}
+                   {!submitting && <Icon name="arrow" size={18} />}
+                 </Button>
+@@ -2629,14 +2399,9 @@ function BusinessSubscriptionDialog({
+   const [showAiUpcoming, setShowAiUpcoming] = useState(false)
+   const [subscription, setSubscription] =
+     useState<BusinessSubscription | null>(merchant.subscription ?? null)
+-  const [tiers, setTiers] = useState<SubscriptionTier[]>([])
+-  const [selectedPriceId, setSelectedPriceId] = useState("")
+-  const [billingPayment, setBillingPayment] = useState<CashfreeKind>("order")
+-  const billingInterval = tiers.flatMap(tier => tier.prices).find(price => price.id === selectedPriceId)?.interval
+   const [message, setMessage] = useState("")
+   const [busy, setBusy] = useState(true)
+   const [pendingCheckout, setPendingCheckout] = useState(() => Boolean(sessionStorage.getItem(businessCheckoutKey(merchant.id))))
+-  const [canResumeCheckout, setCanResumeCheckout] = useState(false)
+   const [pendingMandate, setPendingMandate] = useState(false)
+   const [checkingPayment, setCheckingPayment] = useState(false)
+   const closeSubscriptionButton = useRef<HTMLButtonElement>(null)
+@@ -2648,19 +2413,8 @@ function BusinessSubscriptionDialog({
+   const load = async () => {
+     setBusy(true)
+     try {
+-      const [current, available] = await Promise.all([
+-        apiRequest<{ subscription: BusinessSubscription }>(
+-          `/subscription/me?businessId=${merchant.id}`,
+-        ),
+-        apiRequest<{ tiers: SubscriptionTier[] }>(`/subscription/tiers?businessId=${merchant.id}`),
+-      ])
++      const current = await apiRequest<{ subscription: BusinessSubscription }>(`/subscription/me?businessId=${merchant.id}`)
+       setSubscription(current.subscription)
+-      const tiers = inrTiers(available.tiers)
+-      setTiers(tiers)
+-      const prices = tiers.flatMap((tier) => tier.prices)
+-      setSelectedPriceId(
+-        prices.find((price) => price.id === current.subscription.tierPriceId)?.id ?? prices[0]?.id ?? "",
+-      )
+       setMessage("")
+     } catch (error) {
+       setMessage(
+@@ -2680,11 +2434,10 @@ function BusinessSubscriptionDialog({
+     const attemptId = sessionStorage.getItem(businessCheckoutKey(merchant.id))
+     setCheckingPayment(true)
+     try {
+-      const result = await apiRequest<CashfreeCheckout>(
++      const result = await apiRequest<PriorPayment>(
+         "/cashfree/subscription/status",
+         { method: "POST", body: JSON.stringify({ businessId: merchant.id, attemptId }) },
+       )
+-      setCanResumeCheckout(result.status === "pending" && result.canResume === true)
+       setPendingMandate(result.kind === "subscription" && (result.status === "pending" || result.status === "authorized"))
+       if (result.status === "paid" || result.status === "failed" || result.status === "none") {
+         sessionStorage.removeItem(businessCheckoutKey(merchant.id))
+@@ -2693,7 +2446,7 @@ function BusinessSubscriptionDialog({
+           clearCashfreeReturn()
+           await load()
+           if (result.status === "paid") onChanged()
+-          setMessage(result.status === "paid" ? "Payment confirmed. Your plan is active." : "Checkout closed. You can start a new payment.")
++          setMessage(result.status === "paid" ? "Your previous payment was confirmed." : "The previous checkout is closed. Contact Perklyn for help with plan access.")
+         }
+         return false
+       }
+@@ -2714,7 +2467,7 @@ function BusinessSubscriptionDialog({
+   useEffect(() => {
+     let active = true
+     let timer: ReturnType<typeof setTimeout>
+-    if (!busy) {
++    if (!busy && (subscription?.required || pendingCheckout || cashfreeReturnFlow() === "subscription")) {
+       const poll = async (index: number) => {
+         if (await refreshCheckout() && active && index < 2)
+           timer = setTimeout(() => void poll(index + 1), 2500 * (index + 1))
+@@ -2722,44 +2475,7 @@ function BusinessSubscriptionDialog({
+       void poll(0)
+     }
+     return () => { active = false; clearTimeout(timer) }
+-  }, [merchant.id, busy])
+-
+-  const subscribe = async () => {
+-    if (pendingCheckout) return
+-    if (!selectedPriceId) {
+-      setMessage("Choose a subscription tier.")
+-      return
+-    }
+-    setBusy(true)
+-    setMessage("")
+-    try {
+-      const requestId = crypto.randomUUID()
+-      const checkout = await apiRequest<CashfreeCheckout>("/cashfree/subscription/checkout", {
+-        method: "POST", body: JSON.stringify({ businessId: merchant.id, tierPriceId: selectedPriceId, requestId,
+-          kind: billingInterval === "monthly" ? billingPayment : "order" }),
+-      })
+-      if (checkout.attemptId) sessionStorage.setItem(businessCheckoutKey(merchant.id), checkout.attemptId)
+-      setPendingCheckout(true)
+-      await openCashfree(checkout)
+-    } catch (error) {
+-      setMessage(
+-        error instanceof Error ? error.message : "Unable to activate subscription.",
+-      )
+-    } finally { setBusy(false) }
+-  }
+-
+-  const resumeBusinessPayment = async () => {
+-    setCheckingPayment(true)
+-    try {
+-      const result = await apiRequest<CashfreeCheckout>("/cashfree/subscription/resume", {
+-        method: "POST", body: JSON.stringify({ businessId: merchant.id, attemptId: sessionStorage.getItem(businessCheckoutKey(merchant.id)) }),
+-      })
+-      if (result.sessionId) await openCashfree(result)
+-      await refreshCheckout()
+-    } catch (error) {
+-      setMessage(error instanceof Error ? error.message : "Unable to resume Cashfree checkout.")
+-    } finally { setCheckingPayment(false) }
+-  }
++  }, [merchant.id, busy, subscription?.required])
+ 
+   const cancel = async () => {
+     if (
+@@ -2839,7 +2555,7 @@ function BusinessSubscriptionDialog({
+               <span>
+                 {subscription?.exempt
+                   ? "Subscription exempt"
+-                  : subscription?.tierName || "Payment required"}
++                  : subscription?.tierName || "Plan access"}
+               </span>
+               <strong>
+                 {subscription?.effectiveAccess ? "Access active" : "Access restricted"}
+@@ -2853,55 +2569,17 @@ function BusinessSubscriptionDialog({
+                       ? `${subscription.cashfreeRenewing ? "Paid through" : "Access ends"} ${new Date(subscription.currentPeriodEnd).toLocaleDateString("en-IN")}`
+                       : subscription?.exempt
+                         ? "No recurring payment is required."
+-                        : subscription?.reason || "Choose a plan to continue."}
++                        : "Contact Perklyn for help with plan access."}
+               </small>
+             </div>
+-            {!pendingCheckout && subscription?.canStartCheckout && !tiers.length && (
+-              <p className="subscription-dialog-message">Online checkout is unavailable right now. Contact Perklyn support for help.</p>
+-            )}
+-            {!pendingCheckout && subscription?.canStartCheckout && tiers.length > 0 && (
+-              <label className="field-label subscription-plan-select">
+-                Choose plan
+-                <select
+-                  className="field"
+-                  value={selectedPriceId}
+-                  onChange={(event) => setSelectedPriceId(event.target.value)}
+-                >
+-                  {tiers.flatMap((tier) =>
+-                    tier.prices.map((price) => (
+-                      <option key={price.id} value={price.id}>
+-                        {tier.name} · {price.interval} ·{" "}
+-                        {formatSubscriptionPrice(
+-                          price.amountPaise,
+-                          price.currency,
+-                        )}
+-                        {price.interval === "annual" &&
+-                        tier.annualBillingMonths === 10
+-                          ? " · 2 months free"
+-                          : ""}
+-                      </option>
+-                    )),
+-                  )}
+-                </select>
+-              </label>
+-            )}
+-            {!pendingCheckout && subscription?.canStartCheckout && tiers.length > 0 &&
+-              <CashfreePaymentOption interval={billingInterval} kind={billingPayment} change={setBillingPayment} />}
+             {message && <div className="subscription-dialog-message" role="status">{message}</div>}
+             <div className="subscription-dialog-actions">
++              <a className="btn btn-secondary inline-flex min-h-11 items-center focus-visible:outline-2" href="/pricing">View plan pricing</a>
+               {pendingCheckout && (
+                 <Button variant="secondary" disabled={busy || checkingPayment} onClick={() => void refreshCheckout()}>
+                   {checkingPayment ? "Checking payment…" : "Check payment status"}
+                 </Button>
+               )}
+-              {canResumeCheckout && pendingCheckout && (
+-                <Button variant="secondary" disabled={busy || checkingPayment} onClick={() => void resumeBusinessPayment()}>Resume Cashfree checkout</Button>
+-              )}
+-              {!pendingCheckout && subscription?.canStartCheckout && tiers.length > 0 && (
+-                <Button disabled={busy || checkingPayment || !selectedPriceId || tiers.length === 0} onClick={subscribe}>
+-                  Continue to Cashfree
+-                </Button>
+-              )}
+               {(subscription?.cashfreeRenewing || pendingMandate) && (
+                 <Button variant="secondary" disabled={busy || checkingPayment} onClick={cancel}>Cancel automatic renewal</Button>
+               )}
+@@ -5799,19 +5477,18 @@ function BusinessDashboard({
+               <span>
+                 <b>
+                   {merchant.subscription.effectiveAccess
+-                    ? "Subscription action needed"
+-                    : "Business access requires payment"}
++                    ? "Business plan notice"
++                    : "Business access is restricted"}
+                 </b>
+                 <small>
+                   {merchant.subscription.graceEndsAt
+-                    ? `Complete payment before ${new Date(merchant.subscription.graceEndsAt).toLocaleString("en-IN")}.`
++                    ? `Your grace period ends ${new Date(merchant.subscription.graceEndsAt).toLocaleString("en-IN")}. Contact Perklyn for help with access.`
+                     : merchant.subscription.cancelAtPeriodEnd
+                       ? "Your subscription is scheduled to end after the current paid period."
+-                      : merchant.subscription.reason ||
+-                        "Choose a published plan to restore business tools."}
++                      : "Contact Perklyn for help restoring access to business tools."}
+                 </small>
+               </span>
+-              <strong>Manage subscription</strong>
++              <strong>View plan details</strong>
+             </button>
+           )}
+         <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
+diff --git a/src/cashfreeCheckout.ts b/src/cashfreeCheckout.ts
+deleted file mode 100644
+index 22562dc..0000000
+--- a/src/cashfreeCheckout.ts
++++ /dev/null
+@@ -1,50 +0,0 @@
+-export type CashfreeKind = "order" | "subscription"
+-export type CashfreeCheckout = {
+-  attemptId?: string
+-  reference?: string
+-  kind?: CashfreeKind
+-  sessionId?: string | null
+-  canResume?: boolean
+-  status?: "none" | "authorized" | "pending" | "paid" | "consumed" | "failed" | "review"
+-}
+-type Result = { error?: unknown } | undefined
+-type CashfreeSdk = {
+-  checkout(options: { paymentSessionId: string; redirectTarget: "_self" }): Promise<Result>
+-  subscriptionsCheckout(options: { subsSessionId: string; redirectTarget: "_self" }): Promise<Result>
+-}
+-type CashfreeWindow = Window & { Cashfree?: (options: { mode: "production" }) => CashfreeSdk }
+-let scriptLoad: Promise<void> | undefined
+-const sdk = () => {
+-  const browser = window as CashfreeWindow
+-  if (browser.Cashfree) return Promise.resolve()
+-  return scriptLoad ??= new Promise<void>((resolve, reject) => {
+-    const script = document.createElement("script")
+-    script.src = "https://sdk.cashfree.com/js/v3/cashfree.js"
+-    script.async = true
+-    script.referrerPolicy = "no-referrer"
+-    const failed = () => {
+-      clearTimeout(timeout)
+-      script.remove()
+-      scriptLoad = undefined
+-      reject(new Error("Cashfree checkout could not load. Resume the same checkout to try again."))
+-    }
+-    const timeout = window.setTimeout(failed, 12_000)
+-    script.onerror = failed
+-    script.onload = () => {
+-      if (!browser.Cashfree) return failed()
+-      clearTimeout(timeout)
+-      resolve()
+-    }
+-    document.head.append(script)
+-  })
+-}
+-
+-export async function openCashfree(checkout: CashfreeCheckout) {
+-  if (!checkout.sessionId || !checkout.kind) throw new Error("Cashfree has not issued a session. Check payment status before trying again.")
+-  await sdk()
+-  const client = (window as CashfreeWindow).Cashfree!({ mode: "production" })
+-  const result = checkout.kind === "order"
+-    ? await client.checkout({ paymentSessionId: checkout.sessionId, redirectTarget: "_self" })
+-    : await client.subscriptionsCheckout({ subsSessionId: checkout.sessionId, redirectTarget: "_self" })
+-  if (result?.error) throw new Error("Cashfree checkout could not open. Resume the same checkout to try again.")
+-}
+diff --git a/supabase/functions/create-cashfree-order/index.ts b/supabase/functions/create-cashfree-order/index.ts
+index 577f659..1d10bff 100644
+--- a/supabase/functions/create-cashfree-order/index.ts
++++ b/supabase/functions/create-cashfree-order/index.ts
+@@ -1,2 +1 @@
+-import { cashfreeHandler } from "../_shared/cashfree.ts"
+-Deno.serve(cashfreeHandler("order"))
++Deno.serve(() => Response.json({ error: "Online Perklyn plan checkout has been retired." }, 410))
+diff --git a/supabase/functions/create-cashfree-subscription/index.ts b/supabase/functions/create-cashfree-subscription/index.ts
+index 491b62c..1d10bff 100644
+--- a/supabase/functions/create-cashfree-subscription/index.ts
++++ b/supabase/functions/create-cashfree-subscription/index.ts
+@@ -1,2 +1 @@
+-import { cashfreeHandler } from "../_shared/cashfree.ts"
+-Deno.serve(cashfreeHandler("subscription"))
++Deno.serve(() => Response.json({ error: "Online Perklyn plan checkout has been retired." }, 410))
+diff --git a/supabase/functions/server/cashfree_live.ts b/supabase/functions/server/cashfree_live.ts
+index 1c2eb38..1961380 100644
+--- a/supabase/functions/server/cashfree_live.ts
++++ b/supabase/functions/server/cashfree_live.ts
+@@ -241,15 +241,14 @@ export async function reconcileCashfree(db: any, a: Checkout, options: { event?:
+   return { a: current, authorized: !order && entity.subscription_status === "ACTIVE" }
+ }
+ 
+-export async function cashfreeStatus(db: any, checkout: Checkout, enabled = cashfreeEnabled()) {
++export async function cashfreeStatus(db: any, checkout: Checkout) {
+   const { a, authorized } = await reconcileCashfree(db, checkout)
+   const paid = cashfreeChecked(await db.from("cashfree_live_payments").select("period_end")
+     .eq("checkout_id", a.id).order("period_end", { ascending: false }).limit(1).maybeSingle()) as { period_end: string } | null
+-  return { ...checkoutInfo(a, enabled), canResume: enabled && !a.closed && !a.review_required && !authorized,
++  return { attemptId: a.id, reference: a.merchant_id, kind: a.kind,
+     status: a.review_required ? "review"
+     : paid ? (Date.parse(paid.period_end) > Date.now() ? "paid" : a.subscription_id ? (a.closed ? "failed" : "authorized") : "review") :
+     a.closed ? "failed" : authorized ? "authorized" : "pending",
+-    ...(authorized ? { sessionId: null } : {}),
+   }
+ }
+ 
+diff --git a/supabase/functions/server/cashfree_routes.test.ts b/supabase/functions/server/cashfree_routes.test.ts
+new file mode 100644
+index 0000000..32ee498
+--- /dev/null
++++ b/supabase/functions/server/cashfree_routes.test.ts
+@@ -0,0 +1,69 @@
++import { describe, expect, it, vi } from "vitest"
++import { registerCashfreeRoutes } from "./cashfree_routes"
++import { cashfreeStatus, reconcileCashfree } from "./cashfree_live"
++
++vi.mock("./cashfree_live", async (importOriginal) => ({
++  ...await importOriginal<typeof import("./cashfree_live")>(),
++  cashfreeStatus: vi.fn(),
++  reconcileCashfree: vi.fn(),
++}))
++
++const attempt = { id: "past-attempt", kind: "subscription", closed: false }
++const status = { attemptId: attempt.id, kind: attempt.kind, status: "authorized" }
++
++function routes() {
++  const handlers = new Map<string, (context: unknown) => Response | Promise<Response>>()
++  const register = (path: string, handler: (context: unknown) => Response | Promise<Response>) => handlers.set(path, handler)
++  const query = {
++    select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
++    order: vi.fn().mockReturnThis(), limit: vi.fn().mockReturnThis(),
++    maybeSingle: vi.fn().mockResolvedValue({ data: attempt }),
++  }
++  const adminClient = vi.fn(() => ({ from: () => query }))
++  const authenticatedUser = vi.fn().mockResolvedValue({ id: "owner" })
++  registerCashfreeRoutes({ get: register, post: register }, "/server", {
++    adminClient, authenticatedUser,
++    kv: { get: async (key: string) => key === "business:1" ? { _ownerId: "owner" } : { role: "business" } },
++    ownerSubscription: async () => ({ id: "existing-subscription" }),
++    checkRateLimit: async () => true,
++    requestIdentifier: () => "test",
++  })
++  const post = async (path: string) => {
++    const handler = handlers.get(`/server${path}`)
++    if (!handler) throw new Error(`Missing route ${path}`)
++    return await handler({
++      req: { json: async () => ({ businessId: 1 }) },
++      json: (body: unknown, status = 200) => Response.json(body, { status }),
++    })
++  }
++  return { post, adminClient, authenticatedUser, query }
++}
++
++describe("retired Cashfree checkout", () => {
++  it.each([
++    "/cashfree/business-signup/preflight",
++    "/cashfree/business-signup/resume",
++    "/cashfree/subscription/checkout",
++    "/cashfree/subscription/resume",
++  ])("rejects %s without touching the database", async (path) => {
++    const { post, adminClient } = routes()
++    expect((await post(path)).status).toBe(410)
++    expect(adminClient).not.toHaveBeenCalled()
++  })
++
++  it("still checks a previously started payment for its owner", async () => {
++    vi.mocked(cashfreeStatus).mockResolvedValue({ ...status, kind: "subscription", reference: "past-reference" })
++    const { post, query } = routes()
++    const result = await post("/cashfree/subscription/status")
++    expect(result.status).toBe(200)
++    expect(await result.json()).toMatchObject(status)
++    expect(query.eq).toHaveBeenCalledWith("subscription_id", "existing-subscription")
++  })
++
++  it("still allows the owner to cancel an existing mandate", async () => {
++    const { post } = routes()
++    const result = await post("/cashfree/subscription/cancel")
++    expect(await result.json()).toEqual({ cancelled: true })
++    expect(reconcileCashfree).toHaveBeenCalledWith(expect.anything(), attempt, { cancel: true })
++  })
++})
+diff --git a/supabase/functions/server/cashfree_routes.ts b/supabase/functions/server/cashfree_routes.ts
+index dd11450..04c9a61 100644
+--- a/supabase/functions/server/cashfree_routes.ts
++++ b/supabase/functions/server/cashfree_routes.ts
+@@ -1,19 +1,14 @@
+ import {
+-  cashfreeChecked, cashfreeCheckoutPrice, cashfreeEnabled, CashfreeError, cashfreeFail,
+-  cashfreeKind, cashfreeOwnerEnabled, cashfreeStatus, cashfreeUuid, launchCashfree, reconcileCashfree, type Checkout,
++  cashfreeChecked, CashfreeError, cashfreeFail, cashfreeStatus, cashfreeUuid, reconcileCashfree, type Checkout,
+ } from "./cashfree_live.ts"
+ import { requireSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
+ 
+ const tokenPattern = /^[a-f0-9-]{36}\.[a-f0-9-]{36}$/
+-const mobile = (phone: string) => phone.replace(/^91(?=\d{10}$)/, "")
+-const indianPhone = (phone: string) => /^[6-9]\d{9}$/.test(mobile(phone))
+-const emailValid = (email: string) => email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+ const text = (value: unknown) => typeof value === "string" ? value : ""
+-const unavailable = () => cashfreeFail(503, "Online checkout is unavailable right now.")
+ 
+ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+-  const { adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription, checkRateLimit, deviceIdentifier, normalizePhone,
+-    requestIdentifier, cleanText, hashText, loadTierPrice, background, sendWelcomeEmail } = deps
++  const { adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription, checkRateLimit, deviceIdentifier,
++    requestIdentifier, hashText, background, sendWelcomeEmail } = deps
+   const table = "cashfree_live_checkouts"
+   const guard = (path: string, action: (c: any, body: any) => Promise<any>) => {
+     app.post(`${prefix}${path}`, async (c: any) => {
+@@ -32,13 +27,6 @@ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+       }
+     })
+   }
+-  const price = async (value: unknown) => {
+-    if (!cashfreeUuid.test(text(value))) cashfreeFail(400, "Choose an available business plan.")
+-    let result
+-    try { result = await loadTierPrice(value) } catch { return cashfreeFail(409, "The selected plan is no longer available.") }
+-    if (!cashfreeCheckoutPrice(result)) cashfreeFail(409, "The selected INR amount cannot be offered at checkout.")
+-    return result
+-  }
+   const owner = async (c: any, input: unknown) => {
+     const user = await authenticatedUser(c) ?? cashfreeFail(401, "A business-owner session is required.")
+     const businessId = typeof input === "number" || typeof input === "string" ? Number(input) : 0
+@@ -47,9 +35,7 @@ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+       kv.get(`business:${businessId}`), kv.get(`profile:${user.id}`), ownerSubscription(user.id, businessId),
+     ])
+     if (business?._ownerId !== user.id || profile?.role !== "business") cashfreeFail(404, "Business not found.")
+-    const customer = { id: user.id, name: cleanText(profile.name || business.name || "Perklyn business", 100),
+-      email: text(user.email).trim().toLowerCase(), phone: mobile(normalizePhone(text(profile.phone))) }
+-    return { businessId, user, subscription, customer }
++    return subscription
+   }
+   const byToken = async (c: any, db: any, token: unknown) => {
+     if (typeof token !== "string" || !tokenPattern.test(token)) return cashfreeFail(404, "Pending signup was not found.")
+@@ -59,52 +45,19 @@ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+       return cashfreeFail(404, "Pending signup was not found on this device. If you paid, contact support with your receipt.")
+     return { pending, signup: pending.signup, device }
+   }
+-  const signupCustomer = (a: Checkout, signup: NonNullable<Checkout["signup"]>) =>
+-    ({ id: a.id, name: signup.name.slice(0, 100), email: signup.email, phone: mobile(signup.phone) })
++  for (const path of [
++    "/cashfree/business-signup/preflight", "/cashfree/business-signup/resume",
++    "/cashfree/subscription/checkout", "/cashfree/subscription/resume",
++  ]) {
++    app.post(`${prefix}${path}`, (c: any) => c.json({ error: "Online Perklyn plan checkout has been retired." }, 410))
++  }
+ 
+   app.get(`${prefix}/admin/cashfree-status`, async (c: any) => {
+     if (!(await authenticatedAdmin(c))) return c.json({ error: "Admin session expired." }, 401)
+     const db = adminClient()
+     const review = cashfreeChecked(await db.from(table).select("merchant_id,kind,created_at")
+       .eq("review_required", true).order("created_at", { ascending: false }).limit(20))
+-    return c.json({ checkoutEnabled: cashfreeEnabled(), pilot: Deno.env.get("CASHFREE_CHECKOUT_ENABLED") === "pilot", review })
+-  })
+-
+-  guard("/cashfree/business-signup/preflight", async (c, body) => {
+-    if (!cashfreeEnabled()) unavailable()
+-    const token = text(body.token)
+-    const requestId = token.split(".")[0]
+-    const device = deviceIdentifier(c)
+-    const kind = body.kind
+-    if (!tokenPattern.test(token) || !token.split(".").every(part => cashfreeUuid.test(part)) || !device || !cashfreeKind(kind))
+-      cashfreeFail(400, "Signup could not be verified. Refresh and try again.")
+-    const db = adminClient()
+-    const tokenHash = await hashText(token)
+-    const existing = cashfreeChecked(await db.from(table).select("*").eq("token_hash", tokenHash).maybeSingle()) as Checkout | null
+-    if (existing) {
+-      const { pending, signup } = await byToken(c, db, token)
+-      return c.json(await launchCashfree(db, pending, signupCustomer(pending, signup)))
+-    }
+-    const name = cleanText(body.name, 120)
+-    const businessName = cleanText(body.businessName, 160)
+-    const email = text(body.email).trim().toLowerCase()
+-    const rawPhone = normalizePhone(text(body.phone))
+-    const phone = `91${mobile(rawPhone)}`
+-    if (!name || !businessName || !emailValid(email) || !indianPhone(rawPhone))
+-      cashfreeFail(400, "Enter your business name, name, email, and Indian mobile number.")
+-    if (!(await checkRateLimit("cashfree-signup-phone", phone, 5, 3600_000)) ||
+-      !(await checkRateLimit("cashfree-signup-device", device, 12, 3600_000)))
+-      cashfreeFail(429, "Too many signup attempts. Try again later.")
+-    const deviceHash = await hashText(device)
+-    if ((await kv.get(`signup-device:${deviceHash}`))?.accountIds?.length >= 5)
+-      cashfreeFail(429, "This device has reached its account limit.")
+-    const tier = await price(body.tierPriceId)
+-    const signup = { name, businessName, email, phone, device: deviceHash }
+-    const a = cashfreeChecked(await db.rpc("perklyn_reserve_cashfree_live", {
+-      p_request: requestId, p_business: null, p_owner: null, p_price: tier.id,
+-      p_kind: kind, p_signup: signup, p_token_hash: tokenHash,
+-    })) as Checkout
+-    return c.json(await launchCashfree(db, a, signupCustomer(a, signup)))
++    return c.json({ checkoutEnabled: false, review })
+   })
+ 
+   guard("/cashfree/business-signup/status", async (c, body) => {
+@@ -115,13 +68,6 @@ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+     return c.json({ ...state, ...(state.status === "paid" ? { ownerName: signup.name, businessName: signup.businessName,
+       email: signup.email, phone: signup.phone } : {}) })
+   })
+-  guard("/cashfree/business-signup/resume", async (c, body) => {
+-    const db = adminClient()
+-    const { pending, signup } = await byToken(c, db, body.token)
+-    const state = await cashfreeStatus(db, pending)
+-    if (state.status !== "pending") return c.json(state)
+-    return c.json(await launchCashfree(db, pending, signupCustomer(pending, signup)))
+-  })
+   guard("/cashfree/business-signup/complete", async (c, body) => {
+     const db = adminClient()
+     const { pending, signup, device } = await byToken(c, db, body.token)
+@@ -150,46 +96,23 @@ export function registerCashfreeRoutes(app: any, prefix: string, deps: any) {
+     return c.json({ completed: true })
+   })
+ 
+-  guard("/cashfree/subscription/checkout", async (c, body) => {
+-    const a = await owner(c, body.businessId)
+-    const enabled = cashfreeOwnerEnabled(a.businessId)
+-    if (!enabled) unavailable()
+-    if (!a.subscription?.payment_required || !emailValid(a.customer.email) || !indianPhone(a.customer.phone))
+-      cashfreeFail(409, "An eligible business with a billing email and Indian mobile number is required.")
+-    if (!cashfreeKind(body.kind) || !cashfreeUuid.test(text(body.requestId))) cashfreeFail(400, "Choose a payment option.")
+-    const db = adminClient()
+-    const tier = await price(body.tierPriceId)
+-    const attempt = cashfreeChecked(await db.rpc("perklyn_reserve_cashfree_live", {
+-      p_request: body.requestId, p_business: a.businessId, p_owner: a.user.id, p_price: tier.id,
+-      p_kind: body.kind, p_signup: null, p_token_hash: null,
+-    })) as Checkout
+-    return c.json(await launchCashfree(db, attempt, a.customer, enabled))
+-  })
+   const ownedAttempt = async (c: any, body: any, db: any, cancel = false) => {
+-    const a = await owner(c, body.businessId)
+-    const enabled = cashfreeOwnerEnabled(a.businessId)
+-    if (!a.subscription) return { attempt: null, customer: a.customer, enabled }
+-    let query = db.from(table).select("*").eq("subscription_id", a.subscription.id).order("created_at", { ascending: false }).limit(1)
++    const subscription = await owner(c, body.businessId)
++    if (!subscription) return null
++    let query = db.from(table).select("*").eq("subscription_id", subscription.id).order("created_at", { ascending: false }).limit(1)
+     if (cancel) query = query.eq("kind", "subscription")
+     else if (cashfreeUuid.test(text(body.attemptId))) query = query.eq("id", body.attemptId)
+     else query = query.eq("closed", false)
+-    return { attempt: cashfreeChecked(await query.maybeSingle()) as Checkout | null, customer: a.customer, enabled }
++    return cashfreeChecked(await query.maybeSingle()) as Checkout | null
+   }
+   guard("/cashfree/subscription/status", async (c, body) => {
+     const db = adminClient()
+-    const { attempt, enabled } = await ownedAttempt(c, body, db)
+-    return c.json(attempt ? await cashfreeStatus(db, attempt, enabled) : { status: "none" })
+-  })
+-  guard("/cashfree/subscription/resume", async (c, body) => {
+-    const db = adminClient()
+-    const { attempt, customer, enabled } = await ownedAttempt(c, body, db)
+-    if (!attempt) return c.json({ status: "none" })
+-    const state = await cashfreeStatus(db, attempt, enabled)
+-    return c.json(state.status === "pending" ? await launchCashfree(db, attempt, customer, enabled) : state)
++    const attempt = await ownedAttempt(c, body, db)
++    return c.json(attempt ? await cashfreeStatus(db, attempt) : { status: "none" })
+   })
+   guard("/cashfree/subscription/cancel", async (c, body) => {
+     const db = adminClient()
+-    const { attempt } = await ownedAttempt(c, body, db, true)
++    const attempt = await ownedAttempt(c, body, db, true)
+     if (!attempt) return cashfreeFail(404, "Cashfree renewal was not found.")
+     if (!attempt.closed) await reconcileCashfree(db, attempt, { cancel: true })
+     return c.json({ cancelled: true })
+diff --git a/supabase/functions/server/dodo_routes.ts b/supabase/functions/server/dodo_routes.ts
+index 8223615..9bf4e8b 100644
+--- a/supabase/functions/server/dodo_routes.ts
++++ b/supabase/functions/server/dodo_routes.ts
+@@ -78,7 +78,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
+       const state = pending.consumed_user_id ? "consumed" : await dodo.reconcile(attempt)
+       return c.json({
+         status: state ?? "failed",
+-        ...(["pending", "retry_payment"].includes(state) && attempt?.checkout_url ? { checkoutUrl: providerUrl(attempt.checkout_url) } : {}),
++        ...(deps.legacyCheckout !== false && ["pending", "retry_payment"].includes(state) && attempt?.checkout_url ? { checkoutUrl: providerUrl(attempt.checkout_url) } : {}),
+         ...(state === "paid" ? { ownerName: pending.owner_name, businessName: pending.business_name,
+           email: pending.email, phone: pending.phone } : {}),
+       })
+@@ -186,7 +186,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
+       const status = await dodo.reconcile(attempt)
+       return c.json({
+         status,
+-        ...(["pending", "retry_payment"].includes(status) && attempt.checkout_url ? { checkoutUrl: providerUrl(attempt.checkout_url) } : {}),
++        ...(deps.legacyCheckout !== false && ["pending", "retry_payment"].includes(status) && attempt.checkout_url ? { checkoutUrl: providerUrl(attempt.checkout_url) } : {}),
+         subscription: subscriptionResponse(await effectiveSubscriptionAccess(owned.businessId)),
+       })
+     } catch (error) { return report(c, error) }
+@@ -275,7 +275,7 @@ export const registerDodoRoutes = (app: any, prefix: string, deps: any) => {
+       try { await dodoRequest("/products?page_size=1") }
+       catch (error) { connectivityError = error instanceof Error ? error.message : "Unable to reach Dodo." }
+       return c.json({ connected: !connectivityError, error: connectivityError, mode, webhookConfigured: Boolean(dodoWebhookSecret()),
+-        checkoutEnabled: checkoutEnabled(), mappedCount,
++        checkoutEnabled: deps.legacyCheckout !== false && checkoutEnabled(), mappedCount,
+         unmappedCount: subscriptionCatalog.length * billingIntervals.length - mappedCount,
+         failedEvents, unfinished, unresolved })
+     } catch (error) { return report(c, error) }
+diff --git a/supabase/functions/server/index.tsx b/supabase/functions/server/index.tsx
+index c9fbc0a..2cedd07 100644
+--- a/supabase/functions/server/index.tsx
++++ b/supabase/functions/server/index.tsx
+@@ -5,11 +5,10 @@ import webpush from "npm:web-push@3.6.7"
+ import * as kv from "./kv_store.tsx"
+ import { dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
+ import { registerDodoRoutes } from "./dodo_routes.ts"
+-import { cashfreeEnabled, cashfreeCheckoutPrice, cashfreeOwnerEnabled } from "./cashfree_live.ts"
+ import { registerCashfreeRoutes } from "./cashfree_routes.ts"
+ import { registerStorefrontRoutes } from "./storefront_routes.ts"
+ import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
+-import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
++import { matchesCatalogPrice, readPlanSettings } from "./subscription_catalog.ts"
+ import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
+ import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
+ import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
+@@ -168,11 +167,7 @@ const subscriptionResponse = (access: any) => {
+     cashfreeBilling: subscription?.cashfree_billing ?? null,
+     cashfreeRenewing: Boolean(subscription?.cashfree_renewing),
+     ...(subscription?.cashfree_sandbox ? { cashfreeSandbox: true } : {}),
+-    canStartCheckout: Boolean(subscription?.payment_required && !subscription.cashfree_sandbox &&
+-      subscription.access_override === "none" && !subscription.dodo_subscription_id && !subscription.razorpay_subscription_id &&
+-      !subscription.cashfree_renewing && !(Date.parse(subscription.current_period_end ?? "") > Date.now()) &&
+-      !(Date.parse(subscription.grace_ends_at ?? "") > Date.now()) &&
+-      (subscription.cashfree_billing || !["active", "authenticated", "cancel_at_period_end", "exempt"].includes(subscription.status))),
++    canStartCheckout: false,
+   }
+ }
+ 
+@@ -1165,36 +1160,13 @@ app.post(`${prefix}/admin/logout`, async (c) => {
+   return c.json({ signedOut: true })
+ })
+ 
+-const tierResponse = (tier: any, prices: any[] = []) => ({
+-  id: tier.id,
+-  name: tier.name,
+-  slug: tier.slug,
+-  description: tier.description ?? "",
+-  entitlements: safeEntitlements(tier.entitlements),
+-  annualBillingMonths: Number(tier.annual_billing_months ?? 12),
+-  prices: prices
+-    .map((price: any) => ({
+-      id: price.id,
+-      interval: price.interval,
+-      amountPaise: Number(price.amount_paise),
+-      currency: price.currency,
+-      taxInclusive: Boolean(price.tax_inclusive),
+-    })),
+-})
+-
+-const loadPublishedTiers = async (enabled: boolean) => {
+-  const [tierResult, priceResult] = await Promise.all([
+-    adminClient()
+-      .from("subscription_tiers")
+-      .select("*")
+-      .is("archived_at", null)
+-      .order("sort_order")
+-      .order("created_at"),
+-    adminClient()
+-      .from("subscription_tier_prices")
+-      .select("*")
+-      .is("retired_at", null),
+-  ])
++const loadPublicPlans = async () => {
++  const tierResult = await adminClient()
++    .from("subscription_tiers")
++    .select("*")
++    .is("archived_at", null)
++    .order("sort_order")
++    .order("created_at")
+   if (tierResult.error) {
+     if (
+       tierResult.error.message?.includes("subscription_tiers") ||
+@@ -1203,28 +1175,14 @@ const loadPublishedTiers = async (enabled: boolean) => {
+       return []
+     throw tierResult.error
+   }
+-  if (priceResult.error) throw priceResult.error
+-  const prices = enabled ? (priceResult.data ?? []).filter((row: any) => cashfreeCheckoutPrice(row)) : []
+   return (tierResult.data ?? []).flatMap((tier: any) => {
+     const plan = readPlanSettings(tier)
+-    if (!plan) return []
+-    const linked = tier.published ? prices.filter((price: any) => price.tier_id === tier.id &&
+-      matchesCatalogPrice(plan, price.interval, price.currency, price.amount_paise)) : []
+-    return [{ tier: tierResponse(tier, linked), plan: { ...plan, available: linked.map((price: any) => price.interval as BillingInterval) } }]
++    return plan ? [{ ...plan, available: [] }] : []
+   })
+ }
+ 
+ app.get(`${prefix}/subscription/tiers`, async (c) => {
+-  let enabled = cashfreeEnabled()
+-  const businessId = Number(c.req.query("businessId"))
+-  if (!enabled && cashfreeOwnerEnabled(businessId)) {
+-    const user = await authenticatedUser(c)
+-    const business = user ? await kv.get(`business:${businessId}`) : null
+-    enabled = Boolean(user && business?._ownerId === user.id)
+-  }
+-  const catalog = await loadPublishedTiers(enabled)
+-  return c.json({ plans: catalog.map(({ plan }) => plan),
+-    tiers: catalog.map(({ tier }) => tier).filter((tier) => tier.prices.length > 0) })
++  return c.json({ plans: await loadPublicPlans(), tiers: [] })
+ })
+ 
+ registerPlanAdminRoutes(app, prefix, {
+@@ -1618,7 +1576,7 @@ registerDodoRoutes(app, prefix, {
+ })
+ registerCashfreeRoutes(app, prefix, {
+   adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription, checkRateLimit, deviceIdentifier,
+-  normalizePhone, requestIdentifier, cleanText, hashText, loadTierPrice, background, sendWelcomeEmail,
++  requestIdentifier, hashText, background, sendWelcomeEmail,
+ })
+ 
+ app.post(`${prefix}/signup/email-code`, async (c) => {
+-- 
+2.47.3
+

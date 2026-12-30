@@ -41,10 +41,11 @@ export function registerPlanAdminRoutes(app: Hono, prefix: string, deps: any) {
       !Array.isArray(input.entitlements) || input.entitlements.length > Object.keys(planFeatures).length ||
       input.entitlements.some((key: unknown) => typeof key !== "string" || !Object.hasOwn(planFeatures, key)))
       return c.json({ error: "Enter valid INR prices, a support allowance from 0 to 100, and supported features." }, 400)
-    const { data, error } = await adminClient().rpc("perklyn_publish_cashfree_plan", {
-      p_slug: slug, p_monthly: input.monthly, p_annual: input.annual,
-      p_features: ["loyalty", ...new Set(input.entitlements)], p_support: input.supportLimit,
-    })
+    const { data, error } = await adminClient().from("subscription_tiers").update({
+      draft_monthly_paise: input.monthly, draft_annual_paise: input.annual,
+      entitlements: ["loyalty", ...new Set(input.entitlements)], monthly_support_limit: input.supportLimit,
+      updated_at: new Date().toISOString(),
+    }).eq("slug", slug).select("*").single()
     const plan = readPlanSettings(data)
     if (error || !plan) return databaseError(c)
     return c.json({ plan })

@@ -4071,6 +4071,9 @@ export default function BillingWorkspace({
               </div>
               {editingInvoice ? (
                 <>
+                  {selectedSale.invoice.customer_phone && (
+                    <p className="text-sm">Editing this bill won’t add or deduct loyalty points.</p>
+                  )}
                   <div className="grid gap-4 rounded-xl border border-current/15 p-4">
                     <form className="grid gap-2" onSubmit={(event) => {
                       event.preventDefault()

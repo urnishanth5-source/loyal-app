@@ -3,14 +3,16 @@ import { cors } from "npm:hono@4.13.14/cors"
 import { createClient } from "jsr:@supabase/supabase-js@2.49.8"
 import webpush from "npm:web-push@3.6.7"
 import * as kv from "./kv_store.tsx"
-import { checkoutEnabled, registerCashfreeRoutes } from "./cashfree_billing.ts"
+import { dodoMode, dodoRequest, dodoSubscriptions } from "./dodo.ts"
+import { registerDodoRoutes } from "./dodo_routes.ts"
+import { registerCashfreeRoutes } from "./cashfree_routes.ts"
 import { registerStorefrontRoutes } from "./storefront_routes.ts"
 import { currentWorker, currentWorkerCapability, registerWorkerRoutes, workerDbHeaders } from "./worker_routes.ts"
-import { matchesCatalogPrice, readPlanSettings, type BillingInterval } from "./subscription_catalog.ts"
+import { matchesCatalogPrice, readPlanSettings } from "./subscription_catalog.ts"
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
+import { invoiceEditAmounts } from "./billing_invoice_edit.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
-import { isStagingSupabaseUrl, STAGING_SITE_ORIGIN } from "./staging_target.ts"
 import {
   allSubscriptionCapabilities,
   resolveSubscriptionAccess,
@@ -163,14 +165,10 @@ const subscriptionResponse = (access: any) => {
     cancelAtPeriodEnd: Boolean(subscription?.cancel_at_period_end),
     accessOverride: subscription?.access_override ?? "none",
     pendingTierPriceId: subscription?.pending_tier_price_id ?? null,
-    hasCashfreeBilling: Boolean(subscription?.cashfree_billing),
-    legacyBilling: Boolean(subscription?.dodo_subscription_id || subscription?.razorpay_subscription_id),
+    cashfreeBilling: subscription?.cashfree_billing ?? null,
+    cashfreeRenewing: Boolean(subscription?.cashfree_renewing),
     ...(subscription?.cashfree_sandbox ? { cashfreeSandbox: true } : {}),
-    canStartCheckout: Boolean(checkoutEnabled() && subscription?.payment_required && !subscription.cashfree_sandbox
-      && !subscription.dodo_subscription_id && !subscription.razorpay_subscription_id
-      && !(subscription.cashfree_billing && subscription.interval === "monthly" && !subscription.cancel_at_period_end)
-      && (!subscription.current_period_end || Date.parse(subscription.current_period_end) <= Date.now())
-      && subscription.access_override !== "force_restricted"),
+    canStartCheckout: false,
   }
 }
 
@@ -952,7 +950,6 @@ const allowedOrigins = new Set([
   ...configuredOrigins,
 ])
 const isAllowedOrigin = (origin: string) => {
-  if (isStagingSupabaseUrl(Deno.env.get("SUPABASE_URL"))) return origin === STAGING_SITE_ORIGIN
   if (allowedOrigins.has(origin)) return true
   try {
     const url = new URL(origin)
@@ -1000,7 +997,7 @@ app.use(
 )
 app.use("*", async (c, next) => {
   const origin = c.req.header("Origin")
-  if (origin && !isAllowedOrigin(origin) && c.req.path !== `${prefix}/payments/cashfree/return`)
+  if (origin && !isAllowedOrigin(origin))
     return c.json({ error: "Origin is not allowed." }, 403)
   const contentLength = Number(c.req.header("Content-Length") || 0)
   if (!Number.isFinite(contentLength) || contentLength > 1_500_000)
@@ -1164,38 +1161,13 @@ app.post(`${prefix}/admin/logout`, async (c) => {
   return c.json({ signedOut: true })
 })
 
-const tierResponse = (tier: any, prices: any[] = []) => ({
-  id: tier.id,
-  name: tier.name,
-  slug: tier.slug,
-  description: tier.description ?? "",
-  entitlements: safeEntitlements(tier.entitlements),
-  annualBillingMonths: Number(tier.annual_billing_months ?? 12),
-  prices: prices
-    .map((price: any) => ({
-      id: price.id,
-      interval: price.interval,
-      amountPaise: Number(price.amount_paise),
-      currency: price.currency,
-      taxInclusive: Boolean(price.tax_inclusive),
-    })),
-})
-
-const loadPublishedTiers = async () => {
-  const enabled = checkoutEnabled()
-  const [tierResult, priceResult, mappingResult] = await Promise.all([
-    adminClient()
-      .from("subscription_tiers")
-      .select("*")
-      .is("archived_at", null)
-      .order("sort_order")
-      .order("created_at"),
-    adminClient()
-      .from("subscription_tier_prices")
-      .select("*")
-      .is("retired_at", null),
-    Promise.resolve({ data: [] }),
-  ])
+const loadPublicPlans = async () => {
+  const tierResult = await adminClient()
+    .from("subscription_tiers")
+    .select("*")
+    .is("archived_at", null)
+    .order("sort_order")
+    .order("created_at")
   if (tierResult.error) {
     if (
       tierResult.error.message?.includes("subscription_tiers") ||
@@ -1204,21 +1176,14 @@ const loadPublishedTiers = async () => {
       return []
     throw tierResult.error
   }
-  if (priceResult.error) throw priceResult.error
-  const prices = enabled ? (priceResult.data ?? []).filter((row: any) => Date.parse(row.published_at) <= Date.now()) : []
   return (tierResult.data ?? []).flatMap((tier: any) => {
     const plan = readPlanSettings(tier)
-    if (!plan) return []
-    const linked = tier.published ? prices.filter((price: any) => price.tier_id === tier.id &&
-      matchesCatalogPrice(plan, price.interval, price.currency, price.amount_paise)) : []
-    return [{ tier: tierResponse(tier, linked), plan: { ...plan, available: linked.map((price: any) => price.interval as BillingInterval) } }]
+    return plan ? [{ ...plan, available: [] }] : []
   })
 }
 
 app.get(`${prefix}/subscription/tiers`, async (c) => {
-  const catalog = await loadPublishedTiers()
-  return c.json({ plans: catalog.map(({ plan }) => plan),
-    tiers: catalog.map(({ tier }) => tier).filter((tier) => tier.prices.length > 0) })
+  return c.json({ plans: await loadPublicPlans(), tiers: [] })
 })
 
 registerPlanAdminRoutes(app, prefix, {
@@ -1564,6 +1529,21 @@ app.get(`${prefix}/subscription/me`, async (c) => {
     const access = businessId ? await effectiveSubscriptionAccess(businessId) : resolveSubscriptionAccess(null)
     return c.json({ subscription: subscriptionResponse(access) })
   }
+  if (businessId && subscription.dodo_subscription_id && subscription.dodo_mode === dodoMode() &&
+    (Date.parse(subscription.current_period_end ?? "") <= Date.now() ||
+      ["past_due", "halted"].includes(subscription.status)) &&
+    await checkRateLimit("dodo-renewal-refresh", user.id, 4, 60_000)) {
+    try {
+      const checkedAt = new Date().toISOString()
+      const remote = await dodoRequest(`/subscriptions/${encodeURIComponent(subscription.dodo_subscription_id)}`)
+      if (remote.subscription_id === subscription.dodo_subscription_id) {
+        await dodoSubscriptions(adminClient).apply(remote, checkedAt)
+        subscription = await ownerSubscription(user.id, businessId) ?? subscription
+      }
+    } catch {
+      // The verified paid-through date and grace period still govern local access.
+    }
+  }
   const access = businessId
     ? await effectiveSubscriptionAccess(businessId)
     : {
@@ -1575,16 +1555,9 @@ app.get(`${prefix}/subscription/me`, async (c) => {
           ? safeEntitlements(subscription.subscription_tiers?.entitlements)
           : allSubscriptionCapabilities,
       }
-  const { data: cashfreeAttempts, error: cashfreeError } = await adminClient().from("cashfree_checkout_attempts")
-    .select("id,kind,status").eq("business_subscription_id", subscription.id).neq("status", "closed")
-    .order("created_at", { ascending: false }).limit(1)
-  if (cashfreeError) throw cashfreeError
-  const cashfreeAttempt = cashfreeAttempts?.[0]
   return c.json({
     subscription: {
       ...subscriptionResponse(access),
-      cashfreeCheckoutId: cashfreeAttempt?.status === "pending" ? cashfreeAttempt.id : null,
-      cashfreeMandate: cashfreeAttempt?.kind === "subscription",
       tierId: subscription.tier_id,
       tierPriceId: subscription.tier_price_id,
       amountPaise: Number(
@@ -1596,11 +1569,15 @@ app.get(`${prefix}/subscription/me`, async (c) => {
   })
 })
 
-registerCashfreeRoutes(app, prefix, {
+registerDodoRoutes(app, prefix, {
   adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription,
   effectiveSubscriptionAccess, subscriptionResponse, checkRateLimit, deviceIdentifier,
   normalizePhone, requestIdentifier, cleanText, validUuid, hashText, randomToken,
-  loadTierPrice, background, sendWelcomeEmail,
+  loadTierPrice, background, sendWelcomeEmail, legacyCheckout: false,
+})
+registerCashfreeRoutes(app, prefix, {
+  adminClient, authenticatedUser, authenticatedAdmin, kv, ownerSubscription, checkRateLimit, deviceIdentifier,
+  requestIdentifier, hashText, background, sendWelcomeEmail,
 })
 
 app.post(`${prefix}/signup/email-code`, async (c) => {
@@ -1854,7 +1831,8 @@ app.post(`${prefix}/login`, async (c) => {
     const businesses = Array.isArray(state?.businesses) ? state.businesses : []
     if (businesses.length > 0) {
       const access = await partitionBusinessAccess(businesses)
-      if (access.active.length === 0 && access.restricted.length === 0)
+      if (access.active.length === 0 &&
+        !access.restricted.some((business) => business.subscription.cashfreeSandbox && business.subscription.accessOverride !== "force_restricted"))
         return c.json(
           {
             error: `Business ID ${access.paused.map((business: any) => business.id).join(", ")} is paused. Please contact Perklyn support.`,
@@ -4840,11 +4818,6 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
       sellerStateCode,
       invoice.place_of_supply_code,
     )
-    const pointsAwarded = invoice.customer_phone
-      ? Math.floor(
-          (quote.totalPaise * Number(invoice.points_per_rupee_snapshot)) / 100,
-        )
-      : 0
     const rpcLines = quote.lines.map((line: any) => ({
       id: line.id,
       catalog_item_id: line.catalogItemId ?? null,
@@ -4873,17 +4846,7 @@ app.put(`${prefix}/billing/invoices/:id`, async (c) => {
         p_owner_user_id: businessOwnerId,
         p_invoice_id: c.req.param("id"),
         p_lines: rpcLines,
-        p_totals: {
-          subtotal_paise: quote.subtotalPaise,
-          line_discount_paise: quote.lineDiscountPaise,
-          cart_discount_paise: quote.cartDiscountPaise,
-          taxable_paise: quote.taxablePaise,
-          cgst_paise: quote.cgstPaise,
-          sgst_paise: quote.sgstPaise,
-          igst_paise: quote.igstPaise,
-          total_paise: quote.totalPaise,
-        },
-        p_points_awarded: pointsAwarded,
+        ...invoiceEditAmounts(quote, invoice),
       },
     )
     if (error) throw error
