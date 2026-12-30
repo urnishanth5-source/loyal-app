@@ -2474,7 +2474,7 @@ function DashboardHeader({
 }
 
 function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { theme, setTheme } = useAppTheme()
+  const { theme, toggleTheme } = useAppTheme()
   const [showAiUpcoming, setShowAiUpcoming] = useState(false)
   const callSupport = () => {
     window.location.href = "tel:+917010113277"
@@ -2545,7 +2545,8 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
           </button>
           <button
             className="appearance-option"
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            type="button"
+            onClick={(event) => toggleTheme(event.currentTarget)}
             aria-pressed={theme === "dark"}
           >
             <i>
@@ -2624,7 +2625,7 @@ function BusinessSubscriptionDialog({
   onClose: () => void
   onChanged: () => void
 }) {
-  const { theme, setTheme } = useAppTheme()
+  const { theme, toggleTheme } = useAppTheme()
   const [showAiUpcoming, setShowAiUpcoming] = useState(false)
   const [subscription, setSubscription] =
     useState<BusinessSubscription | null>(merchant.subscription ?? null)
@@ -2945,7 +2946,8 @@ function BusinessSubscriptionDialog({
                 </button>
                 <button
                   className="appearance-option"
-                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                  type="button"
+                  onClick={(event) => toggleTheme(event.currentTarget)}
                   aria-pressed={theme === "dark"}
                 >
                   <i>
