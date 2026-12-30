@@ -13810,10 +13810,20 @@ html[data-portal-theme="business"] body
     display: none;
   }
 
-  /* Both portals mix hardcoded utility colors and older component colors. Branded
-     images and SVG fills are not touched by this text override. */
+  /* Use the nearest surface's foreground, without recoloring branded SVGs or print labels. */
   html[data-theme="dark"] body .app-dashboard.app-dashboard :not(svg, svg *, .barcode-print-sheet, .barcode-print-sheet *) {
-    color: #fff !important;
+    color: var(--portal-surface-ink, #fff) !important;
+  }
+
+  html[data-theme="dark"] body .app-dashboard :is(
+    .billing-cart-discounts, .billing-sales-metrics > div, .billing-settings, .billing-customer-result:not(button),
+    .billing-report-period, .billing-stock-report-list > div:not(.billing-search-empty),
+    .billing-option-setting, .billing-custom-setting-entry, .billing-import-preview, .billing-label-preview-sheet,
+    .qr-image-shell, .billing-barcode-preview, .history-summary > div,
+    .connect-setup-status, .connect-install-steps > li, .connect-install-steps code
+  ) {
+    --portal-surface-ink: #000;
+    --portal-surface-focus: #184d7f;
   }
 
   html[data-theme="dark"] body .app-dashboard :is(
@@ -13830,6 +13840,8 @@ html[data-portal-theme="business"] body
     .connect-plus-workspace, .connect-island, .customer-insights-header, .insights-intro,
     .insights-chart-card, .insight-detail-island
   ) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     border-color: var(--portal-line);
     background: var(--portal-glass) !important;
     box-shadow: 0 .8rem 2rem rgb(0 0 0 / 34%), inset 0 1px rgb(255 255 255 / 9%);
@@ -13851,6 +13863,8 @@ html[data-portal-theme="business"] body
     .bg-white, [class*="bg-white/"], [class^="bg-["], [class*=" bg-["],
     [class^="bg-slate-"], [class*=" bg-slate-"], [class^="bg-emerald-"], [class*=" bg-emerald-"], .bg-red-50, .bg-rose-100
   ) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     border-color: var(--portal-line);
     background-color: var(--portal-raised) !important;
     background-image: none !important;
@@ -13861,6 +13875,8 @@ html[data-portal-theme="business"] body
     .stat-icon, .notification-row > i, .support-options > button > i, .notification-button > span,
     .settings-switch, .rfid-mode-switch, .activity-kind, .nfc-status
   ) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     border-color: var(--portal-line);
     background-color: var(--portal-raised) !important;
     background-image: none !important;
@@ -13878,6 +13894,8 @@ html[data-portal-theme="business"] body
     .field, .phone-field, .search-box, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
     select, textarea, option
   ) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     border-color: var(--portal-line);
     background: var(--portal-control) !important;
     caret-color: #fff;
@@ -13896,6 +13914,8 @@ html[data-portal-theme="business"] body
   }
 
   html[data-theme="dark"] body .app-dashboard :is(.loyalty-card, .mini-card, .card-editor-preview) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     background: linear-gradient(145deg, #414141, #171717) !important;
   }
 
@@ -13908,6 +13928,8 @@ html[data-portal-theme="business"] body
   }
 
   html[data-theme="dark"] body .app-dashboard :is(.billing-barcode-card, .billing-barcode-preview-setting) {
+    --portal-surface-ink: #fff;
+    --portal-surface-focus: var(--portal-focus);
     border-color: var(--portal-line);
     background: var(--portal-control);
   }
@@ -13919,7 +13941,7 @@ html[data-portal-theme="business"] body
   }
 
   html[data-theme="dark"]:has(.app-dashboard) :is(.app-dashboard, .app-utility-dock) :focus-visible {
-    outline: 2px solid var(--portal-focus);
+    outline: 2px solid var(--portal-surface-focus, var(--portal-focus));
     outline-offset: 2px;
   }
 }
