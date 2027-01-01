@@ -24,6 +24,7 @@ import { downloadInvoicePdf } from "./billing/invoicePdf"
 import { billingSettingsWereSaved } from "./billing/settingsSave"
 import { payLaterUpdateMessage, verifyPayLaterQuote } from "./billing/payLaterCheckout"
 import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
+import { salesPaymentMethods, salesPaymentTotals } from "./billing/salesPaymentTotals"
 import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import {
   printThermalReceipt,
@@ -719,19 +720,19 @@ export default function BillingWorkspace({
   const [deferredRowId, setDeferredRowId] = useState<string | null>(null)
   const [completedPayments, setCompletedPayments] = useState<BillingPayment[]>([])
   const finalizeAttempt = useRef<{ snapshot: string; key: string } | null>(null)
-  const [showPayLater, setShowPayLater] = useState(false)
+  const [salesView, setSalesView] = useState<"overview" | "payments" | "payLater">("overview")
+  const showPayLater = salesView === "payLater"
   const [outstandingBills, setOutstandingBills] = useState<BillingInvoiceSummary[] | null>(null)
   const [outstandingError, setOutstandingError] = useState("")
   const [outstandingRefresh, setOutstandingRefresh] = useState(0)
   const [settlementMode, setSettlementMode] = useState<BillingPayment["mode"]>("cash")
   const [settlementError, setSettlementError] = useState("")
-  const [invoices, setInvoices] = useState<BillingInvoiceSummary[]>([])
   const [salesRange, setSalesRange] = useState<SalesRange>("month")
   const [salesFrom, setSalesFrom] = useState("")
   const [salesThrough, setSalesThrough] = useState("")
   const [customWindow, setCustomWindow] = useState<ReturnType<typeof salesDateWindow>>(null)
   const [dateError, setDateError] = useState("")
-  const [customSales, setCustomSales] = useState<{ invoices: BillingInvoiceSummary[]; error?: string } | null>(null)
+  const [periodSales, setPeriodSales] = useState<{ invoices: BillingInvoiceSummary[]; includesPayments?: boolean; error?: string } | null>(null)
   const [salesRefresh, setSalesRefresh] = useState(0)
   const [selectedSale, setSelectedSale] = useState<any>(null)
   const [editingInvoice, setEditingInvoice] = useState(false)
@@ -980,11 +981,7 @@ export default function BillingWorkspace({
   )
   const salesReport = useMemo(() => {
     const now = new Date()
-    const start = salesRange === "custom" ? null : salesRangeStart(salesRange, now)
-    const periodInvoices = !start ? customSales?.invoices ?? [] : invoices.filter((invoice) => {
-      const createdAt = new Date(invoice.createdAt)
-      return createdAt >= start && createdAt <= now
-    })
+    const periodInvoices = periodSales?.invoices ?? []
     const rangeInvoices = periodInvoices.filter((invoice) => invoice.transactionType === "sale")
     const rangeReturns = periodInvoices.filter((invoice) => invoice.transactionType === "return")
     const buckets = salesRange === "custom"
@@ -1007,41 +1004,46 @@ export default function BillingWorkspace({
         0,
       ),
       buckets,
+      paymentTotals: salesPaymentTotals(rangeInvoices),
       totalPaise,
       averagePaise:
         rangeInvoices.length > 0
           ? Math.round(totalPaise / rangeInvoices.length)
           : 0,
     }
-  }, [invoices, salesRange, customSales, customWindow])
+  }, [periodSales, salesRange, customWindow])
 
   useEffect(() => {
-    if (view !== "sales" || salesRange !== "custom" || !customWindow) return
+    if (view !== "sales" || showPayLater || (salesRange === "custom" && !customWindow)) return
     const controller = new AbortController()
+    const now = new Date()
+    const window = salesRange === "custom" ? customWindow! : { start: salesRangeStart(salesRange, now), end: now }
     const load = async () => {
-      setCustomSales(null)
+      setPeriodSales(null)
       try {
         const rows: BillingInvoiceSummary[] = []
-        const params = new URLSearchParams({ businessId: String(merchant.id), from: customWindow.start.toISOString(), to: customWindow.end.toISOString() })
+        const params = new URLSearchParams({ businessId: String(merchant.id), from: window.start.toISOString(), to: window.end.toISOString(), includePayments: "true" })
         let offset: number | null = 0
+        let includesPayments = true
         while (offset !== null && !controller.signal.aborted) {
           params.set("offset", String(offset))
-          const page: { invoices: BillingInvoiceSummary[]; nextOffset?: number | null } = await apiRequest(`/billing/invoices?${params}`, {
+          const page: { invoices: BillingInvoiceSummary[]; nextOffset?: number | null; includesPayments?: boolean } = await apiRequest(`/billing/invoices?${params}`, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]),
           })
           if (page.nextOffset === undefined)
-            throw new Error("Custom dates require the latest Perklyn server. Redeploy the Supabase Edge Function.")
+            throw new Error("Sales date ranges require the latest Perklyn server.")
+          includesPayments = includesPayments && page.includesPayments === true
           rows.push(...page.invoices)
           offset = page.nextOffset
         }
-        if (!controller.signal.aborted) setCustomSales({ invoices: rows })
+        if (!controller.signal.aborted) setPeriodSales({ invoices: rows, includesPayments })
       } catch (error) {
-        if (!controller.signal.aborted) setCustomSales({ invoices: [], error: error instanceof Error ? error.message : "Unable to load sales for these dates." })
+        if (!controller.signal.aborted) setPeriodSales({ invoices: [], error: error instanceof Error ? error.message : "Unable to load sales for these dates." })
       }
     }
     void load()
     return () => controller.abort()
-  }, [apiRequest, merchant.id, view, salesRange, customWindow, salesRefresh])
+  }, [apiRequest, merchant.id, view, showPayLater, salesRange, customWindow, salesRefresh])
 
   useEffect(() => {
     if (view !== "sales" || !showPayLater) return
@@ -1087,12 +1089,9 @@ export default function BillingWorkspace({
     const items = await fetchAllCatalogItems()
     setCatalog(items)
   }
-  const loadInvoices = async () => {
-    if (salesRange === "custom" && customWindow) setSalesRefresh((value) => value + 1)
-    const result = await apiRequest<{ invoices: BillingInvoiceSummary[] }>(
-      `/billing/invoices?businessId=${merchant.id}`,
-    )
-    setInvoices(result.invoices)
+  const refreshSales = () => {
+    setPeriodSales(null)
+    setSalesRefresh((value) => value + 1)
   }
   const loadSoldReport = async (
     from = appliedSoldReportFrom,
@@ -1140,9 +1139,8 @@ export default function BillingWorkspace({
     Promise.all([
       apiRequest<{ settings: BillingSettings | null }>(`/billing/settings?businessId=${merchant.id}`, { signal }),
       fetchAllCatalogItems(signal),
-      apiRequest<{ invoices: BillingInvoiceSummary[] }>(`/billing/invoices?businessId=${merchant.id}`, { signal }),
     ])
-      .then(([result, items, sales]) => {
+      .then(([result, items]) => {
         if (controller.signal.aborted) return
         const defaults = emptySettings(merchant.id, merchant.name)
         const loadedSettings = result.settings
@@ -1153,7 +1151,6 @@ export default function BillingWorkspace({
         if (loadedSettings) setPlaceOfSupply(loadedSettings.stateCode)
         setLoadedSettingsBusinessId(merchant.id)
         setCatalog(items)
-        setInvoices(sales.invoices)
       })
       .catch((error) => {
         if (!controller.signal.aborted)
@@ -2000,7 +1997,8 @@ export default function BillingWorkspace({
       setMessage(
         `${result.invoice.invoiceNumber} created${outstandingAmount(result.invoice) ? ` · ${formatInr(outstandingAmount(result.invoice))} due` : ""}. ${result.pointsAwarded} loyalty points awarded.`,
       )
-      await Promise.all([loadInvoices(), loadCatalog(), onDataChanged()])
+      refreshSales()
+      await Promise.all([loadCatalog(), onDataChanged()])
       loadSoldReport().catch(() => {
         // The completed invoice remains valid if reporting is temporarily unavailable.
       })
@@ -2083,8 +2081,7 @@ export default function BillingWorkspace({
         setLastInvoice(updated)
         setCompletedPayments([...historicalInvoicePayments(selectedSale), { id: crypto.randomUUID(), mode: settlementMode, amountPaise: amountDue }])
       }
-      setInvoices((rows) => rows.map((row) => row.id === updated.id ? updated : row))
-      setCustomSales((data) => data && { ...data, invoices: data.invoices.map((row) => row.id === updated.id ? updated : row) })
+      refreshSales()
       setOutstandingBills((rows) => rows?.filter((row) => row.id !== updated.id) ?? null)
       setOutstandingRefresh((current) => current + 1)
       // Close the stale invoice details immediately; no repeat settlement action is offered.
@@ -2195,7 +2192,7 @@ export default function BillingWorkspace({
     setInvoiceEditError("")
     const { id, invoice_number: invoiceNumber } = selectedSale.invoice
     try {
-      const { invoice } = await apiRequest<{ invoice: BillingInvoiceSummary }>(`/billing/invoices/${id}`, {
+      await apiRequest(`/billing/invoices/${id}`, {
         method: "PUT",
         body: JSON.stringify({
           businessId: merchant.id,
@@ -2203,13 +2200,12 @@ export default function BillingWorkspace({
           cartDiscountPaise: editDiscountPaise,
         }),
       })
-      setInvoices((rows) => rows.map((row) => row.id === id ? invoice : row))
-      setCustomSales((data) => data && { ...data, invoices: data.invoices.map((row) => row.id === id ? invoice : row) })
+      refreshSales()
       setEditingInvoice(false)
       setSelectedSale(null)
       setMessage(`${invoiceNumber} updated and closed.`)
       const refresh = await Promise.allSettled([
-        loadInvoices(), loadCatalog(), onDataChanged(),
+        loadCatalog(), onDataChanged(),
       ])
       if (refresh.some((result) => result.status === "rejected"))
         setMessage(`${invoiceNumber} was saved. Refresh Sales to reload the latest data.`)
@@ -2246,8 +2242,8 @@ export default function BillingWorkspace({
       if (lastInvoice?.id === id) setLastInvoice(null)
       setSelectedSale(null)
       setEditingInvoice(false)
+      refreshSales()
       await Promise.all([
-        loadInvoices(),
         loadCatalog(),
         loadSoldReport().catch(() => undefined),
         onDataChanged(),
@@ -2290,9 +2286,9 @@ export default function BillingWorkspace({
           }),
         },
       )
+      refreshSales()
       await Promise.all([
         openInvoice(selectedSale.invoice.id, false, false),
-        loadInvoices(),
         loadCatalog(),
         onDataChanged(),
       ])
@@ -3826,8 +3822,9 @@ export default function BillingWorkspace({
         {view === "sales" && (
           <div className="billing-sales-workspace">
             <nav aria-label="Sales views" className="mb-3 flex flex-wrap gap-2">
-              <WorkspaceButton secondary active={!showPayLater} onClick={() => setShowPayLater(false)}>Sales overview</WorkspaceButton>
-              <WorkspaceButton secondary active={showPayLater} onClick={() => setShowPayLater(true)}>Pay Later bills</WorkspaceButton>
+              <WorkspaceButton secondary active={salesView === "overview"} onClick={() => setSalesView("overview")}>Sales overview</WorkspaceButton>
+              <WorkspaceButton secondary active={salesView === "payments"} onClick={() => setSalesView("payments")}>Payment totals</WorkspaceButton>
+              <WorkspaceButton secondary active={showPayLater} onClick={() => setSalesView("payLater")}>Pay Later bills</WorkspaceButton>
             </nav>
             {showPayLater ? <section className="billing-panel">
               <div className="billing-section-head">
@@ -3853,7 +3850,7 @@ export default function BillingWorkspace({
             <section className="billing-panel billing-sales-overview">
               <div className="billing-section-head">
                 <div>
-                  <span>Sales performance</span>
+                  <span>{salesView === "payments" ? "Payment totals" : "Sales performance"}</span>
                   <b>
                     {salesRange === "custom" && customWindow ? customWindow.label :
                       salesRangeOptions.find(
@@ -3862,12 +3859,7 @@ export default function BillingWorkspace({
                     }
                   </b>
                 </div>
-                <WorkspaceButton secondary disabled={salesRange === "custom" && (!customWindow || !customSales)} onClick={() => {
-                  if (salesRange === "custom") {
-                    setCustomSales(null)
-                    setSalesRefresh((value) => value + 1)
-                  } else void loadInvoices().catch((error) => setMessage(error.message))
-                }}>
+                <WorkspaceButton secondary disabled={!periodSales} onClick={refreshSales}>
                   Refresh
                 </WorkspaceButton>
               </div>
@@ -3877,7 +3869,11 @@ export default function BillingWorkspace({
                     key={option.value}
                     secondary
                     active={salesRange === option.value}
-                    onClick={() => setSalesRange(option.value)}
+                    onClick={() => {
+                      if (salesRange === option.value) return
+                      setPeriodSales(null)
+                      setSalesRange(option.value)
+                    }}
                   >
                     {option.label}
                   </WorkspaceButton>
@@ -3888,7 +3884,7 @@ export default function BillingWorkspace({
                 const next = salesDateWindow(salesFrom, salesThrough)
                 if (!next) { setDateError("Enter a valid start and end date in order."); return }
                 setDateError("")
-                setCustomSales(null)
+                setPeriodSales(null)
                 setCustomWindow(next)
               }}>
                 <label className="grid gap-1 text-sm font-semibold">From
@@ -3900,8 +3896,20 @@ export default function BillingWorkspace({
                 <WorkspaceButton type="submit">Apply dates</WorkspaceButton>
                 {dateError && <p className="w-full text-sm" role="alert">{dateError}</p>}
               </form>}
-              {salesRange === "custom" && (!customSales || customSales.error) ? (
-                <p className="billing-search-empty" role={customSales?.error ? "alert" : "status"}>{customSales?.error ?? (customWindow ? "Loading sales for these dates…" : "Choose a start and end date, then apply the range.")}</p>
+              {!periodSales || periodSales.error ? (
+                <p className="billing-search-empty" role={periodSales?.error ? "alert" : "status"}>{periodSales?.error ?? (salesRange === "custom" && !customWindow ? "Choose a start and end date, then apply the range." : "Loading sales for this period…")}</p>
+              ) : salesView === "payments" ? (
+                periodSales.includesPayments ? <div className="grid gap-3">
+                  <dl className="grid gap-2 sm:grid-cols-3" aria-label="Payments by method">
+                    {salesPaymentMethods.map(({ mode, label }) => (
+                      <div key={mode} className="min-w-0 rounded-xl border border-current/25 p-4">
+                        <dt className="text-sm font-semibold">{label}</dt>
+                        <dd className="mt-1 wrap-anywhere text-2xl font-extrabold tabular-nums">{formatInr(salesReport.paymentTotals[mode])}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="text-sm">Recorded payments are grouped by bill date, before refunds. Return bills and unpaid balances aren’t included.</p>
+                </div> : <p className="billing-search-empty" role="alert">Payment totals require the latest Perklyn server.</p>
               ) : <>
               <div className="billing-sales-metrics">
                 <div>
@@ -3920,7 +3928,7 @@ export default function BillingWorkspace({
               <SalesLineChart buckets={salesReport.buckets} />
               </>}
             </section>
-            {(salesRange !== "custom" || (customSales && !customSales.error)) && <>
+            {salesView === "overview" && periodSales && !periodSales.error && <>
             <section className="billing-panel">
               <div className="billing-section-head">
                 <div>

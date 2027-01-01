@@ -134,6 +134,7 @@ export type BillingInvoiceSummary = {
   payLater?: boolean
   payLaterPaidAt?: string | null
   amountDuePaise?: number
+  recordedPayments?: Pick<BillingPayment, "mode" | "amountPaise">[]
   customerName?: string
   customerPhone?: string
   totalPaise: number

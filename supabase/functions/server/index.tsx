@@ -4445,6 +4445,7 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
   const from = c.req.query("from")
   const to = c.req.query("to")
   const hasDateRange = from !== undefined || to !== undefined
+  const includePayments = hasDateRange && c.req.query("includePayments") === "true"
   const outstanding = c.req.query("payLater") === "outstanding"
   const offset = Number(c.req.query("offset") ?? 0)
   const start = Date.parse(from ?? "")
@@ -4455,7 +4456,7 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
     return c.json({ error: "Invalid invoice offset." }, 400)
   let request = adminClient()
     .from("billing_invoices")
-    .select("*")
+    .select(includePayments ? "*,billing_payments(payment_mode,amount_paise)" : "*")
     .eq("business_id", businessId)
     .order("created_at", { ascending: false })
   if (hasDateRange || outstanding)
@@ -4472,7 +4473,19 @@ app.get(`${prefix}/billing/invoices`, async (c) => {
   const { data, error } = await (paginated ? request.range(offset, offset + 100) : request.limit(100))
   if (error) throw error
   const rows = data ?? []
-  return c.json({ invoices: rows.slice(0, 100).map(invoiceSummaryResponse), ...(paginated ? { nextOffset: rows.length > 100 ? offset + 100 : null } : {}) })
+  return c.json({
+    invoices: rows.slice(0, 100).map((row: any) => ({
+      ...invoiceSummaryResponse(row),
+      ...(includePayments ? {
+        recordedPayments: (row.billing_payments ?? []).map((payment: any) => ({
+          mode: payment.payment_mode,
+          amountPaise: Number(payment.amount_paise),
+        })),
+      } : {}),
+    })),
+    ...(paginated ? { nextOffset: rows.length > 100 ? offset + 100 : null } : {}),
+    ...(includePayments ? { includesPayments: true } : {}),
+  })
 })
 
 app.get(`${prefix}/billing/insights/customers`, async (c) => {
