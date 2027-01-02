@@ -173,6 +173,9 @@ const defaultBarcodeLabelSettings: BarcodeLabelSettings = {
   customText: "",
 }
 
+const barcodeLabelPriceSize = (textSizePt: number) =>
+  `min(${Math.max(12, textSizePt + 5)}pt, 12cqw)`
+
 const emptySettings = (businessId: number, name: string): BillingSettings => ({
   businessId,
   legalName: name,
@@ -1781,7 +1784,6 @@ export default function BillingWorkspace({
       label.showHsn && catalogDraft.hsnSac
         ? `HSN/SAC: ${catalogDraft.hsnSac}`
         : "",
-      label.showPrice ? `Price: ${formatInr(catalogDraft.pricePaise)}` : "",
     ].filter(Boolean)
     const sticker = `
       <section class="sticker">
@@ -1792,6 +1794,11 @@ export default function BillingWorkspace({
         }
         ${label.showName ? `<b>${safeName}</b>` : ""}
         ${svg.outerHTML}
+        ${
+          label.showPrice
+            ? `<div class="price">MRP ${escapeLabelText(formatInr(catalogDraft.pricePaise))}</div>`
+            : ""
+        }
         ${
           details.length
             ? `<div class="details">${details
@@ -1831,6 +1838,7 @@ export default function BillingWorkspace({
             }
             .sticker {
               display: flex;
+              container-type: inline-size;
               width: ${stickerWidthMm}mm;
               height: ${sheetHeightMm}mm;
               flex-direction: column;
@@ -1867,6 +1875,14 @@ export default function BillingWorkspace({
               height: ${barcodeHeightMm}mm;
               max-height: ${barcodeHeightMm}mm;
               flex: 0 1 auto;
+            }
+            .price {
+              flex: none;
+              width: 100%;
+              font-size: ${barcodeLabelPriceSize(textSizePt)};
+              font-weight: 800;
+              line-height: 1.05;
+              overflow-wrap: anywhere;
             }
             .details {
               display: flex;
@@ -5188,7 +5204,7 @@ export default function BillingWorkspace({
                     {Array.from({
                       length: barcodeLabelPreview.stickersPerSheet,
                     }).map((_, index) => (
-                      <div className="billing-label-preview" key={index}>
+                      <div className="billing-label-preview [container-type:inline-size]" key={index}>
                         {barcodeLabelPreview.showBusinessName &&
                           barcodeLabelPreview.businessName && (
                             <strong>{barcodeLabelPreview.businessName}</strong>
@@ -5197,6 +5213,14 @@ export default function BillingWorkspace({
                         <span className="billing-label-preview-bars" />
                         {barcodeLabelPreview.showBarcodeValue && (
                           <em>8901234567890</em>
+                        )}
+                        {barcodeLabelPreview.showPrice && (
+                          <div
+                            className="w-full shrink-0 wrap-anywhere leading-none font-extrabold"
+                            style={{ fontSize: barcodeLabelPriceSize(barcodeLabelPreview.textSizePt) }}
+                          >
+                            MRP {formatInr(49900)}
+                          </div>
                         )}
                         <small>
                           {[
@@ -5207,7 +5231,6 @@ export default function BillingWorkspace({
                             barcodeLabelPreview.showSize ? "Size: M" : "",
                             barcodeLabelPreview.showSku ? "SKU: SAMPLE-01" : "",
                             barcodeLabelPreview.showHsn ? "HSN: 6109" : "",
-                            barcodeLabelPreview.showPrice ? "₹499.00" : "",
                           ]
                             .filter(Boolean)
                             .join(" · ")}
@@ -5268,7 +5291,7 @@ export default function BillingWorkspace({
                       ["Business name", "showBusinessName"],
                       ["Product name", "showName"],
                       ["Barcode number", "showBarcodeValue"],
-                      ["Selling price", "showPrice"],
+                      ["MRP (catalog price)", "showPrice"],
                       ["SKU", "showSku"],
                       ["HSN/SAC", "showHsn"],
                       ["Brand", "showBrand"],
