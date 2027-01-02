@@ -31,6 +31,7 @@ import StockMovementReport, { movementReportLabels } from "./billing/StockMoveme
 import {
   defaultStockMovementRules,
   normalizeStockMovementRules,
+  stockMovementRulesHelp,
   validStockMovementRules,
   type StockMovementBucket,
 } from "../supabase/functions/server/stock_movement_rules"
@@ -1311,7 +1312,7 @@ export default function BillingWorkspace({
     event.preventDefault()
     if (!settingsReady || busy) return
     if (!validStockMovementRules(settingsDraft.stockMovementRules)) {
-      setMessage("Stock movement days must increase from Fast to Slow to Dead. Enter a Fast percentage above 0% and a valid Slow range (minimum no greater than maximum).")
+      setMessage(stockMovementRulesHelp)
       return
     }
     setBusy(true)
@@ -5296,7 +5297,7 @@ export default function BillingWorkspace({
             <fieldset className="grid gap-3 rounded-xl border border-current/20 p-4">
               <legend className="px-2 font-bold">Stock movement reports</legend>
               <p className="text-sm">
-                Percentages use each batch’s starting stock. For example, a batch of 25 reaches a 60% Fast target when 15 units sell within the Fast days. After the Slow days, a batch with stock remaining qualifies if its net sold percentage is within the Slow range.
+                Percentages use each batch’s starting stock. For example, a batch of 25 reaches a 60% Fast target when 15 units sell within the Fast days. Slow can start on the same day as Fast ends or later. Dead must start later than Slow.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {movementRuleFields.map(([label, field, min, max, step]) => (

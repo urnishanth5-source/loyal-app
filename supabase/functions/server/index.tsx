@@ -13,7 +13,7 @@ import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import { invoiceEditAmounts } from "./billing_invoice_edit.ts"
 import { replayStockMovement, type StockMovementEvent } from "./stock_movement.ts"
-import { normalizeStockMovementRules, parseStockAddedDate, validStockMovementRules } from "./stock_movement_rules.ts"
+import { normalizeStockMovementRules, parseStockAddedDate, stockMovementRulesHelp, validStockMovementRules } from "./stock_movement_rules.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
 import {
   allSubscriptionCapabilities,
@@ -2801,7 +2801,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   if (body.stockMovementRules !== undefined && !validStockMovementRules(body.stockMovementRules))
-    return c.json({ error: "Enter increasing Fast, Slow, and Dead days (1–3650), a fast percentage above 0%, and a slow range between 0% and 100% with the minimum no greater than the maximum." }, 400)
+    return c.json({ error: stockMovementRulesHelp }, 400)
   const gstin = String(body.gstin ?? "")
     .trim()
     .toUpperCase()

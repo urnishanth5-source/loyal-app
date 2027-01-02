@@ -10,6 +10,9 @@ export const defaultStockMovementRules = {
 export type StockMovementRules = typeof defaultStockMovementRules
 export type StockMovementBucket = "fast" | "slow" | "dead"
 
+export const stockMovementRulesHelp =
+  "Use whole days from 1 to 3650. Slow can be the same day as Fast or later; Dead must be later than Slow. Enter a Fast percentage above 0% and no more than 100%, and a Slow range from 0% to 100% with the minimum no greater than the maximum."
+
 const indiaDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
 })
@@ -36,7 +39,7 @@ export function validStockMovementRules(value: unknown): value is StockMovementR
   if (!value || typeof value !== "object") return false
   const { fastDays, fastMinimumPercent, slowDays, slowMinimumPercent, slowMaximumPercent, deadDays } = value as StockMovementRules
   return [fastDays, slowDays, deadDays].every((day) => Number.isInteger(day) && day >= 1 && day <= 3650) &&
-    fastDays < slowDays && slowDays < deadDays &&
+    fastDays <= slowDays && slowDays < deadDays &&
     [fastMinimumPercent, slowMinimumPercent, slowMaximumPercent].every((percent) =>
       Number.isFinite(percent) && percent >= 0 && percent <= 100 && Number(percent.toFixed(2)) === percent) &&
     fastMinimumPercent > 0 && slowMinimumPercent <= slowMaximumPercent

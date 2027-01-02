@@ -27,7 +27,8 @@ describe("stock movement rules and replay", () => {
     expect(stockBusinessDate(new Date("2026-01-01T18:30:00Z"))).toBe("2026-01-02")
     expect(validStockMovementRules(rules)).toBe(true)
     expect(validStockMovementRules({ ...rules, fastMinimumPercent: 1.25 })).toBe(true)
-    expect(validStockMovementRules({ ...rules, fastDays: rules.slowDays })).toBe(false)
+    expect(validStockMovementRules({ ...rules, fastDays: rules.slowDays + 1 })).toBe(false)
+    expect(validStockMovementRules({ ...rules, deadDays: rules.slowDays })).toBe(false)
     expect(validStockMovementRules({ ...rules, fastMinimumPercent: 0.001 })).toBe(false)
     expect(validStockMovementRules({ ...rules, fastMinimumPercent: 0 })).toBe(false)
     expect(validStockMovementRules({ ...rules, slowMinimumPercent: 80, slowMaximumPercent: 20 })).toBe(false)
@@ -35,6 +36,22 @@ describe("stock movement rules and replay", () => {
     expect(parseStockAddedDate(" ", "2026-01-01")).toBeNull()
     expect(() => parseStockAddedDate("2026-02-30", "2026-03-01")).toThrow("valid")
     expect(() => parseStockAddedDate("2026-01-02", "2026-01-01")).toThrow("future")
+  })
+
+  it("accepts and preserves a shared Fast and Slow day with separate percentages", () => {
+    const configured = {
+      fastDays: 30, slowDays: 30, deadDays: 75,
+      fastMinimumPercent: 65, slowMinimumPercent: 30, slowMaximumPercent: 60,
+    }
+    expect(validStockMovementRules(configured)).toBe(true)
+    expect(normalizeStockMovementRules(configured)).toEqual(configured)
+    const classify = (sold: number) => replayStockMovement(
+      [receipt(1, 1, 20), ...sale(2, 31, sold)],
+      configured,
+      "2026-01-31",
+    ).batches[0]?.bucket
+    expect(classify(13)).toBe("fast")
+    expect(classify(12)).toBe("slow")
   })
 
   it("includes the last fast day, equality at minimum, and sold-out fast stock", () => {
