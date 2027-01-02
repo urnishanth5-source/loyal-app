@@ -8,6 +8,7 @@ export type BarcodeLabelSettings = {
   barcodeHeightMm: number
   barcodeModuleWidth: number
   textSizePt: number
+  mrpSizePt: number
   showBusinessName: boolean
   businessName: string
   showBarcodeValue: boolean

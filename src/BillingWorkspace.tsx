@@ -26,6 +26,14 @@ import { payLaterUpdateMessage, verifyPayLaterQuote } from "./billing/payLaterCh
 import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
 import { salesPaymentMethods, salesPaymentTotals } from "./billing/salesPaymentTotals"
 import { findActiveBarcodeItem } from "./billing/barcodeLookup"
+import { catalogStockTotal } from "./billing/catalogStockTotals"
+import {
+  buildCatalogRepeatDraft,
+  createCatalogRepeatTemplate,
+  readCatalogRepeatTemplate,
+  writeCatalogRepeatTemplate,
+  type CatalogRepeatTemplate,
+} from "./billing/catalogRepeat"
 import {
   openThermalPrintWindow,
   printThermalReceipt,
@@ -161,6 +169,7 @@ const defaultBarcodeLabelSettings: BarcodeLabelSettings = {
   barcodeHeightMm: 15,
   barcodeModuleWidth: 1.4,
   textSizePt: 8,
+  mrpSizePt: 13,
   showBusinessName: true,
   businessName: "",
   showBarcodeValue: true,
@@ -173,8 +182,8 @@ const defaultBarcodeLabelSettings: BarcodeLabelSettings = {
   customText: "",
 }
 
-const barcodeLabelPriceSize = (textSizePt: number) =>
-  `min(${Math.max(12, textSizePt + 5)}pt, 12cqw)`
+const barcodeLabelPriceSize = (mrpSizePt: number) =>
+  `min(${mrpSizePt}pt, 15cqw)`
 
 const emptySettings = (businessId: number, name: string): BillingSettings => ({
   businessId,
@@ -319,6 +328,7 @@ const normalizeBarcodeLabelSettings = (
     ),
     barcodeModuleWidth: clampBarcodeSetting(value.barcodeModuleWidth, 0.8, 3),
     textSizePt: clampBarcodeSetting(value.textSizePt, 6, 16),
+    mrpSizePt: clampBarcodeSetting(value.mrpSizePt || defaultBarcodeLabelSettings.mrpSizePt, 6, 24),
     businessName: String(value.businessName ?? "")
       .trim()
       .slice(0, 80),
@@ -658,7 +668,24 @@ export default function BillingWorkspace({
   const [catalogDraft, setCatalogDraft] = useState(() =>
     emptyCatalogItem(merchant.id),
   )
-  const [showCatalogEditor, setShowCatalogEditor] = useState(false)
+  const [catalogEditorOpen, setShowCatalogEditor] = useState(false)
+  const showCatalogEditor = catalogEditorOpen && catalogDraft.businessId === merchant.id
+  const [catalogRepeatTemplates, setCatalogRepeatTemplates] = useState<Record<number, CatalogRepeatTemplate | null>>({})
+  const catalogRepeatTemplate = catalogRepeatTemplates[merchant.id]
+  const [catalogRepeatMode, setCatalogRepeatMode] = useState<{ businessId: number; clearedOptions: boolean } | null>(null)
+  const repeatingCatalogItem = catalogRepeatMode?.businessId === merchant.id ? catalogRepeatMode : null
+  const catalogBarcodeInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const template = readCatalogRepeatTemplate(merchant.id)
+    setCatalogRepeatTemplates((current) => current[merchant.id] !== undefined
+      ? current
+      : { ...current, [merchant.id]: template })
+  }, [merchant.id])
+  useEffect(() => {
+    if (view === "catalog" && showCatalogEditor && repeatingCatalogItem) {
+      catalogBarcodeInput.current?.focus()
+    }
+  }, [view, showCatalogEditor, repeatingCatalogItem])
   const [catalogQuery, setCatalogQuery] = useState("")
   const [catalogListQuery, setCatalogListQuery] = useState("")
   const [catalogFilters, setCatalogFilters] = useState({
@@ -880,6 +907,22 @@ export default function BillingWorkspace({
         )
       }),
     [catalog, catalogFilters, catalogListQuery],
+  )
+  const filteredStockTotal = useMemo(
+    () =>
+      new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(
+        catalogStockTotal(filteredCatalog),
+      ),
+    [filteredCatalog],
+  )
+  const hasCatalogFilters = Boolean(
+    catalogListQuery.trim() ||
+      catalogFilters.brand ||
+      catalogFilters.design ||
+      catalogFilters.size ||
+      catalogFilters.category ||
+      catalogFilters.stock ||
+      Object.values(catalogFilters.custom).some(Boolean),
   )
   const stockReportItems = useMemo(
     () =>
@@ -1398,8 +1441,14 @@ export default function BillingWorkspace({
           "The automatic discount was not saved by the server. Apply migration 20260318000000_catalog_automatic_discounts.sql and redeploy the Supabase Edge Function, then save the item again.",
         )
       }
+      if (!catalogDraft.id && !worker) {
+        const template = createCatalogRepeatTemplate(savedItem)
+        setCatalogRepeatTemplates((current) => ({ ...current, [merchant.id]: template }))
+        writeCatalogRepeatTemplate(merchant.id, template)
+      }
       setCatalogDraft(emptyCatalogItem(merchant.id))
       setShowCatalogEditor(false)
+      setCatalogRepeatMode(null)
       await loadCatalog()
       setMessage("Catalog item saved.")
     } catch (error) {
@@ -1879,7 +1928,7 @@ export default function BillingWorkspace({
             .price {
               flex: none;
               width: 100%;
-              font-size: ${barcodeLabelPriceSize(textSizePt)};
+              font-size: ${barcodeLabelPriceSize(label.mrpSizePt)};
               font-weight: 800;
               line-height: 1.05;
               overflow-wrap: anywhere;
@@ -3135,12 +3184,16 @@ export default function BillingWorkspace({
             }`}
           >
             <section className="billing-panel">
-              <div className="billing-section-head">
+              <div className="billing-section-head flex-wrap">
                 <div>
                   <span>Products and services</span>
-                  <b>
-                    {filteredCatalog.length} of {catalog.length} catalog items
-                  </b>
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" role="status">
+                    <b>{filteredCatalog.length} of {catalog.length} catalog items</b>
+                    <b className="whitespace-nowrap">
+                      <i className="mr-2 not-italic" aria-hidden="true">·</i>
+                      {hasCatalogFilters ? "Total stock after filter" : "Total stock"}: {filteredStockTotal}
+                    </b>
+                  </div>
                 </div>
                 <div className="billing-catalog-actions">
                   {!worker && <>
@@ -3198,15 +3251,39 @@ export default function BillingWorkspace({
                     Delete stock list
                   </button>
                   {!worker && <>
-                  <WorkspaceButton
-                    onClick={() => {
-                      cancelCatalogImport()
-                      setCatalogDraft(emptyCatalogItem(merchant.id))
-                      setShowCatalogEditor(true)
-                    }}
-                  >
-                    + Add item
-                  </WorkspaceButton>
+                  <div className="grid gap-2">
+                    <WorkspaceButton
+                      onClick={() => {
+                        cancelCatalogImport()
+                        setCatalogRepeatMode(null)
+                        setCatalogDraft(emptyCatalogItem(merchant.id))
+                        setShowCatalogEditor(true)
+                      }}
+                    >
+                      + Add item
+                    </WorkspaceButton>
+                    <WorkspaceButton
+                      secondary
+                      disabled={!catalogRepeatTemplate || !settingsReady || busy || showCatalogEditor}
+                      onClick={() => {
+                        if (!catalogRepeatTemplate || !settingsReady || busy || showCatalogEditor) return
+                        cancelCatalogImport()
+                        const { draft, clearedOptions } = buildCatalogRepeatDraft(
+                          emptyCatalogItem(merchant.id),
+                          catalogRepeatTemplate,
+                          settingsDraft,
+                        )
+                        setCatalogDraft(draft)
+                        setCatalogRepeatMode({ businessId: merchant.id, clearedOptions })
+                        setShowCatalogEditor(true)
+                      }}
+                    >
+                      Repeat last item
+                    </WorkspaceButton>
+                    {catalogRepeatTemplate === null && (
+                      <p className="max-w-44 text-sm">Add an item first to use Repeat last item.</p>
+                    )}
+                  </div>
                   <input
                     ref={catalogImportInput}
                     className="billing-file-input"
@@ -3459,6 +3536,7 @@ export default function BillingWorkspace({
                   <button
                     key={item.id}
                     onClick={() => {
+                      setCatalogRepeatMode(null)
                       setCatalogDraft(normalizeCatalogItem(item))
                       setShowCatalogEditor(true)
                     }}
@@ -3510,6 +3588,7 @@ export default function BillingWorkspace({
                   <button
                     type="button"
                     onClick={() => {
+                      setCatalogRepeatMode(null)
                       setCatalogDraft(emptyCatalogItem(merchant.id))
                       setShowCatalogEditor(false)
                     }}
@@ -3517,6 +3596,12 @@ export default function BillingWorkspace({
                     Cancel
                   </button>
                 </div>
+                {repeatingCatalogItem && (
+                  <p className="text-sm" role="status">
+                    Details copied from the last item. Barcode and SKU are blank, and stock starts at 0.
+                    {repeatingCatalogItem.clearedOptions && " Unavailable options were cleared."}
+                  </p>
+                )}
                 <label>
                   Name
                   <input
@@ -3739,6 +3824,7 @@ export default function BillingWorkspace({
                   Barcode
                   <div className="billing-barcode-field">
                     <input
+                      ref={catalogBarcodeInput}
                       className="field"
                       value={catalogDraft.barcode}
                       onChange={(event) =>
@@ -5217,7 +5303,7 @@ export default function BillingWorkspace({
                         {barcodeLabelPreview.showPrice && (
                           <div
                             className="w-full shrink-0 wrap-anywhere leading-none font-extrabold"
-                            style={{ fontSize: barcodeLabelPriceSize(barcodeLabelPreview.textSizePt) }}
+                            style={{ fontSize: barcodeLabelPriceSize(barcodeLabelPreview.mrpSizePt) }}
                           >
                             MRP {formatInr(49900)}
                           </div>
@@ -5262,6 +5348,7 @@ export default function BillingWorkspace({
                         "",
                       ],
                       ["Text size", "textSizePt", 6, 16, 0.5, "pt"],
+                      ["MRP size", "mrpSizePt", 6, 24, 0.5, "pt"],
                     ] as const).map(
                       ([label, field, min, max, step, suffix]) => (
                         <label key={field}>

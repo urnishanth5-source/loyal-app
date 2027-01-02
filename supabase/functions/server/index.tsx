@@ -2700,6 +2700,7 @@ const billingSettingsResponse = (row: any) =>
             row.barcode_label_settings?.barcodeModuleWidth ?? 1.4,
           ),
           textSizePt: Number(row.barcode_label_settings?.textSizePt ?? 8),
+          mrpSizePt: Number(row.barcode_label_settings?.mrpSizePt ?? 13),
           showBusinessName:
             row.barcode_label_settings?.showBusinessName !== false,
           businessName: String(
@@ -2912,6 +2913,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
       3,
     ),
     textSizePt: boundedBarcodeNumber(rawBarcodeLabel.textSizePt, 8, 6, 16),
+    mrpSizePt: boundedBarcodeNumber(rawBarcodeLabel.mrpSizePt, 13, 6, 24),
     showBusinessName: rawBarcodeLabel.showBusinessName !== false,
     businessName: cleanText(rawBarcodeLabel.businessName ?? body.legalName, 80),
     showBarcodeValue: rawBarcodeLabel.showBarcodeValue !== false,

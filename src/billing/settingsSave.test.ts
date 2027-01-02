@@ -11,6 +11,7 @@ const submitted = {
     barcodeHeightMm: 15,
     barcodeModuleWidth: 1.4,
     textSizePt: 8,
+    mrpSizePt: 18.5,
     showBusinessName: true,
     businessName: "",
     showBarcodeValue: true,
@@ -47,6 +48,13 @@ describe("billing settings save confirmation", () => {
     expect(billingSettingsWereSaved(submitted, {
       ...saved,
       barcodeLabel: { ...saved.barcodeLabel, businessName: "Perklyn" },
+    })).toBe(false)
+  })
+
+  it("rejects a response that resets the independently selected MRP size", () => {
+    expect(billingSettingsWereSaved(submitted, {
+      ...saved,
+      barcodeLabel: { ...saved.barcodeLabel, mrpSizePt: 13 },
     })).toBe(false)
   })
 
