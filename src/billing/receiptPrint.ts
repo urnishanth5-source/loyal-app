@@ -1,7 +1,12 @@
 import { formatInr } from "./calculations"
 import type { BillingPayment, BillingTotals } from "./types"
 
-export type ThermalReceiptWidth = 58 | 80
+export const thermalReceiptFormats = [
+  { id: 80, label: "80 mm" },
+  { id: 58, label: "58 mm" },
+  { id: "old-80", label: "Old 80 mm" },
+] as const
+export type ThermalReceiptFormat = typeof thermalReceiptFormats[number]["id"]
 
 export type ThermalReceiptSeller = {
   legalName: string
@@ -66,11 +71,12 @@ const moneyRow = (
 
 export function buildThermalReceiptHtml(
   data: ThermalReceiptData,
-  width: ThermalReceiptWidth,
+  format: ThermalReceiptFormat,
 ) {
+  const isClassic = format === "old-80"
+  const width = isClassic ? 80 : format
   const isNarrow = width === 58
   const isEstimate = data.kind === "estimate"
-  const margin = isNarrow ? 2.5 : 3
   const address = [
     data.seller.addressLine1,
     data.seller.addressLine2,
@@ -161,28 +167,34 @@ export function buildThermalReceiptHtml(
   <meta charset="utf-8">
   <title>${isEstimate ? "Price estimate" : escapeHtml(data.invoiceNumber)}</title>
   <style>
-    @page { margin: ${margin}mm; }
+    @page { size: auto; margin: 0; }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; color: #000; background: #fff; }
     body {
       width: 100%;
-      max-width: ${width - 2 * margin}mm;
-      font-family: Arial, "Noto Sans", "Segoe UI", sans-serif;
-      font-size: ${isNarrow ? "9pt" : "9.5pt"};
+      font-family: ${isClassic ? 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace' : 'Arial, "Noto Sans", "Segoe UI", sans-serif'};
+      font-size: ${isClassic ? "11px" : isNarrow ? "9pt" : "9.5pt"};
       font-weight: 400;
-      line-height: 1.3;
+      line-height: ${isClassic ? 1.35 : 1.3};
       overflow-wrap: anywhere;
       font-variant-numeric: tabular-nums;
     }
+    @media screen {
+      body { max-width: ${width}mm; margin-inline: auto; padding: 3mm 1.5mm; }
+    }
+    @media print {
+      /* The printer driver sets the roll size. Fill its page box, not the preview width. */
+      body { width: 100%; max-width: none; padding: 1.5mm; }
+    }
     h1, h2, p { margin: 0; }
     header { text-align: center; }
-    h1 { font-size: ${isNarrow ? "11pt" : "12pt"}; line-height: 1.2; }
+    h1 { font-size: ${isClassic ? "17px" : isNarrow ? "11pt" : "12pt"}; line-height: 1.2; }
     .address { margin-top: 3px; }
-    .tax-title { margin-top: 5px; font-size: ${
-      isNarrow ? "9pt" : "10pt"
+    .tax-title { margin-top: ${isClassic ? 7 : 5}px; font-size: ${
+      isClassic ? "13px" : isNarrow ? "9pt" : "10pt"
     }; letter-spacing: .08em; }
     .gstin { margin-top: 3px; font-weight: 700; }
-    .separator { margin: 5px 0; border-top: 1px dashed #000; }
+    .separator { margin: ${isClassic ? 7 : 5}px 0; border-top: 1px dashed #000; }
     .meta { display: grid; gap: 2px; }
     .meta-row, .money-row, .payment-row {
       display: flex;
@@ -209,33 +221,35 @@ export function buildThermalReceiptHtml(
     }
     .item { padding: 4px 0; border-top: 1px solid #000; break-inside: avoid; }
     .item:first-of-type { border-top: 0; }
-    .item-name { font-weight: 700; }
+    .item-name { font-weight: ${isClassic ? 800 : 700}; }
     .item-detail {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+      grid-template-columns: ${isClassic ? "minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, auto)" : "minmax(0, 1fr) minmax(0, auto)"};
       gap: 2px 7px;
       margin-top: 2px;
+      ${isClassic ? "color: #111; font-size: 10px;" : ""}
     }
-    .item-detail span:first-child { grid-column: 1 / -1; }
+    ${isClassic ? "" : ".item-detail span:first-child { grid-column: 1 / -1; }"}
     .item-detail strong { text-align: right; }
-    .item-barcode { margin-top: 2px; font-size: 9pt; font-weight: 400; }
+    .item-barcode { margin-top: 2px; font-size: ${isClassic ? "10px" : "9pt"}; font-weight: 400; }
     .totals, .payments { display: grid; gap: 2px; }
     .grand-total {
       margin-top: 4px;
       padding-top: 5px;
       border-top: 1px dashed #000;
-      font-size: ${isNarrow ? "10pt" : "11pt"};
-      font-weight: 700;
+      font-size: ${isClassic ? "15px" : isNarrow ? "10pt" : "11pt"};
+      font-weight: ${isClassic ? 800 : 700};
     }
     .section-title { margin-bottom: 3px; font-weight: 800; text-transform: uppercase; }
-    .payment-row small { display: block; font-size: inherit; }
+    .payment-row small { display: block; font-size: ${isClassic ? ".85em" : "inherit"}; }
     .refund { margin-top: 7px; padding: 5px; border: 1px solid #000; font-weight: 700; }
     footer { margin-top: 9px; text-align: center; }
     footer strong { display: block; margin-top: 5px; font-size: ${
-      isNarrow ? "10pt" : "11pt"
+      isClassic ? "12px" : isNarrow ? "10pt" : "11pt"
     }; }
     .footer-note {
       margin-top: 5px;
+      ${isClassic ? "font-size: 9.5px;" : ""}
       line-height: 1.4;
       white-space: pre-wrap;
     }
@@ -296,22 +310,22 @@ export function buildThermalReceiptHtml(
 </html>`
 }
 
-export function openThermalPrintWindow(width: ThermalReceiptWidth) {
+export function openThermalPrintWindow(format: ThermalReceiptFormat) {
   return window.open(
     "",
     "_blank",
-    `width=${width === 58 ? 340 : 440},height=720`,
+    `width=${format === 58 ? 340 : 440},height=720`,
   )
 }
 
 export function printThermalReceipt(
   data: ThermalReceiptData,
-  width: ThermalReceiptWidth,
-  popup = openThermalPrintWindow(width),
+  format: ThermalReceiptFormat,
+  popup = openThermalPrintWindow(format),
 ) {
   if (!popup || popup.closed) return false
   popup.document.open()
-  popup.document.write(buildThermalReceiptHtml(data, width))
+  popup.document.write(buildThermalReceiptHtml(data, format))
   popup.document.close()
   const print = () => {
     popup.focus()

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   buildThermalReceiptHtml,
+  thermalReceiptFormats,
   type ThermalInvoiceReceiptData,
 } from "./receiptPrint"
 import type { CalculatedLine } from "./types"
@@ -97,9 +98,11 @@ describe("thermal receipt", () => {
       expect(html).not.toContain("Not recorded")
     }
   })
-  it.each([58, 80] as const)("uses the %i mm layout for an unpaid estimate without invoice or payment data", (width) => {
-    const html = buildThermalReceiptHtml({ ...receipt(), kind: "estimate" }, width)
-    expect(html).toContain(`max-width: ${width === 58 ? 53 : 74}mm`)
+  it.each(thermalReceiptFormats)("uses $label for an unpaid estimate without invoice or payment data", ({ id }) => {
+    const html = buildThermalReceiptHtml({ ...receipt(), kind: "estimate" }, id)
+    expect(html).toContain(`max-width: ${id === 58 ? 58 : 80}mm`)
+    expect(html).toContain("@page { size: auto; margin: 0; }")
+    expect(html).toMatch(/@media print \{[\s\S]*?body \{ width: 100%; max-width: none; padding: 1\.5mm; \}/)
     expect(html).toContain("PRICE ESTIMATE")
     expect(html).toContain("UNPAID · NOT A TAX INVOICE")
     expect(html).toContain("Cotton shirt")
@@ -111,6 +114,18 @@ describe("thermal receipt", () => {
     expect(html).not.toContain("INV/2026-27/000001")
     expect(html).not.toContain("UPI-123")
     expect(html).not.toContain("Points awarded")
+  })
+
+  it("uses the pre-barcode typography on Old 80 mm while keeping the full-width print layout", () => {
+    expect(thermalReceiptFormats.map(({ id }) => id)).toEqual([80, 58, "old-80"])
+    const html = buildThermalReceiptHtml(receipt(), "old-80")
+    expect(html).toMatch(/body \{[^}]*font-family: ui-monospace[^}]*font-size: 11px/)
+    expect(html).toContain("h1 { font-size: 17px")
+    expect(html).toMatch(/\.item-detail \{[^}]*font-size: 10px/)
+    expect(html).toMatch(/\.item-barcode \{[^}]*font-size: 10px; font-weight: 400/)
+    expect(html).toMatch(/\.grand-total \{[^}]*font-size: 15px/)
+    expect(html).toContain("max-width: 80mm")
+    expect(html).toMatch(/@media print \{[\s\S]*?body \{ width: 100%; max-width: none;/)
   })
 
   it("renders a full 80 mm GST receipt", () => {
@@ -133,7 +148,7 @@ describe("thermal receipt", () => {
     expect(html).toContain("Cotton shirt")
   })
 
-  it.each([58, 80] as const)("prints barcode values as text on %i mm invoices and estimates", (width) => {
+  it.each(thermalReceiptFormats)("prints barcode values as text on $label invoices and estimates", ({ id }) => {
     const data = receipt()
     data.totals.lines = [
       line({ catalogItemId: "shirt" }),
@@ -142,7 +157,7 @@ describe("thermal receipt", () => {
     ]
     const catalogBarcodes = new Map([["shirt", "0123456789012"], ["belt", "BELT-42"]])
     for (const kind of ["invoice", "estimate"] as const) {
-      const html = buildThermalReceiptHtml({ ...data, kind, catalogBarcodes }, width)
+      const html = buildThermalReceiptHtml({ ...data, kind, catalogBarcodes }, id)
       const items = html.split('<section class="item">').slice(1)
       expect(items[0]).toMatch(/Cotton shirt[\s\S]*<div class="item-barcode">Barcode: 0123456789012<\/div>/)
       expect(items[1]).toMatch(/Belt[\s\S]*<div class="item-barcode">Barcode: BELT-42<\/div>/)

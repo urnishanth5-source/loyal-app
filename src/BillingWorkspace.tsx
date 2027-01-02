@@ -29,9 +29,10 @@ import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import {
   openThermalPrintWindow,
   printThermalReceipt,
+  thermalReceiptFormats,
   type ThermalReceiptData,
+  type ThermalReceiptFormat,
   type ThermalReceiptSeller,
-  type ThermalReceiptWidth,
 } from "./billing/receiptPrint"
 import type {
   CatalogImportError,
@@ -2173,7 +2174,7 @@ export default function BillingWorkspace({
     return () => { stopped = true; controls?.stop() }
   }, [activeInvoiceId, editingInvoice, invoiceCameraOpen])
 
-  const saveInvoiceEdits = async (printWidth?: ThermalReceiptWidth) => {
+  const saveInvoiceEdits = async (printWidth?: ThermalReceiptFormat) => {
     if (!selectedSale?.invoice || busy) return
     if (!invoiceEditLines.length || invoiceEditLines.some((line) => !Number.isFinite(line.quantity) || line.quantity < 0.001)) {
       setInvoiceEditError("Keep at least one item and enter a quantity of at least 0.001 for every item.")
@@ -2323,7 +2324,7 @@ export default function BillingWorkspace({
 
   const openThermalReceipt = (
     data: ThermalReceiptData,
-    width: ThermalReceiptWidth,
+    width: ThermalReceiptFormat,
     popup?: Window,
   ) => {
     const barcodes = new Map(catalog.flatMap((item) => item.barcode ? [[item.id, item.barcode] as const] : []))
@@ -2332,7 +2333,7 @@ export default function BillingWorkspace({
     return false
   }
 
-  const printEstimate = (width: ThermalReceiptWidth) => {
+  const printEstimate = (width: ThermalReceiptFormat) => {
     if (!settings || !totals.lines.length || busy) return
     const opened = openThermalReceipt({
       kind: "estimate",
@@ -2347,7 +2348,7 @@ export default function BillingWorkspace({
     if (opened) trackPrint("estimate.print")
   }
 
-  const printReceipt = (width: ThermalReceiptWidth) => {
+  const printReceipt = (width: ThermalReceiptFormat) => {
     if (!lastInvoice || !settings || !completedTotals) return
     trackPrint("invoice.print", lastInvoice.id)
     openThermalReceipt(
@@ -2370,7 +2371,7 @@ export default function BillingWorkspace({
     )
   }
 
-  const printSaleReceipt = (sale: typeof selectedSale, width: ThermalReceiptWidth, popup?: Window) => {
+  const printSaleReceipt = (sale: typeof selectedSale, width: ThermalReceiptFormat, popup?: Window) => {
     if (!sale?.invoice || !settings) return false
     const invoice = sale.invoice
     const snapshot =
@@ -2480,12 +2481,11 @@ export default function BillingWorkspace({
                   {lastInvoice.pointsAwarded} loyalty points awarded
                 </small>
                 <div>
-                  <WorkspaceButton onClick={() => printReceipt(80)}>
-                    Print 80 mm
-                  </WorkspaceButton>
-                  <WorkspaceButton secondary onClick={() => printReceipt(58)}>
-                    Print 58 mm
-                  </WorkspaceButton>
+                  {thermalReceiptFormats.map(({ id, label }) => (
+                    <WorkspaceButton key={id} secondary={id !== 80} onClick={() => printReceipt(id)}>
+                      Print · {label}
+                    </WorkspaceButton>
+                  ))}
                   <WorkspaceButton
                     secondary
                     onClick={() => {
@@ -2990,12 +2990,11 @@ export default function BillingWorkspace({
                     <legend className="px-1 text-sm font-semibold">Print estimate</legend>
                     <p className="text-sm">Show the customer the total before taking payment.</p>
                     <div className="flex flex-wrap gap-2">
-                      <WorkspaceButton secondary disabled={busy || !totals.lines.length} onClick={() => printEstimate(80)}>
-                        Print estimate · 80 mm
-                      </WorkspaceButton>
-                      <WorkspaceButton secondary disabled={busy || !totals.lines.length} onClick={() => printEstimate(58)}>
-                        Print estimate · 58 mm
-                      </WorkspaceButton>
+                      {thermalReceiptFormats.map(({ id, label }) => (
+                        <WorkspaceButton key={id} secondary disabled={busy || !totals.lines.length} onClick={() => printEstimate(id)}>
+                          Print estimate · {label}
+                        </WorkspaceButton>
+                      ))}
                     </div>
                   </fieldset>
                   {(totals.totalPaise !== 0 || payLater) && (
@@ -4497,9 +4496,9 @@ export default function BillingWorkspace({
                     <WorkspaceButton disabled={busy} onClick={() => void saveInvoiceEdits()}>
                       {busy ? <InlineLoading label="Saving bill" /> : "Save and close bill"}
                     </WorkspaceButton>
-                    {([58, 80] as const).map((width) => (
-                      <WorkspaceButton key={width} secondary disabled={busy} onClick={() => void saveInvoiceEdits(width)}>
-                        Save &amp; print {width} mm
+                    {thermalReceiptFormats.map(({ id, label }) => (
+                      <WorkspaceButton key={id} secondary disabled={busy} onClick={() => void saveInvoiceEdits(id)}>
+                        Save &amp; print · {label}
                       </WorkspaceButton>
                     ))}
                   </>
@@ -4518,24 +4517,11 @@ export default function BillingWorkspace({
                     Edit invoice
                   </WorkspaceButton>
                 )}
-                {!editingInvoice && (
-                  <>
-                    <WorkspaceButton
-                      secondary
-                      disabled={busy}
-                      onClick={() => printSaleReceipt(selectedSale, 80)}
-                    >
-                      Print 80 mm
-                    </WorkspaceButton>
-                    <WorkspaceButton
-                      secondary
-                      disabled={busy}
-                      onClick={() => printSaleReceipt(selectedSale, 58)}
-                    >
-                      Print 58 mm
-                    </WorkspaceButton>
-                  </>
-                )}
+                {!editingInvoice && thermalReceiptFormats.map(({ id, label }) => (
+                  <WorkspaceButton key={id} secondary disabled={busy} onClick={() => printSaleReceipt(selectedSale, id)}>
+                    Print · {label}
+                  </WorkspaceButton>
+                ))}
                 <WorkspaceButton
                   secondary
                   disabled={editingInvoice}
