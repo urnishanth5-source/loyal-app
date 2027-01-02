@@ -27,6 +27,7 @@ import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
 import { salesPaymentMethods, salesPaymentTotals } from "./billing/salesPaymentTotals"
 import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import {
+  openThermalPrintWindow,
   printThermalReceipt,
   type ThermalReceiptData,
   type ThermalReceiptSeller,
@@ -2172,7 +2173,7 @@ export default function BillingWorkspace({
     return () => { stopped = true; controls?.stop() }
   }, [activeInvoiceId, editingInvoice, invoiceCameraOpen])
 
-  const saveInvoiceEdits = async () => {
+  const saveInvoiceEdits = async (printWidth?: ThermalReceiptWidth) => {
     if (!selectedSale?.invoice || busy) return
     if (!invoiceEditLines.length || invoiceEditLines.some((line) => !Number.isFinite(line.quantity) || line.quantity < 0.001)) {
       setInvoiceEditError("Keep at least one item and enter a quantity of at least 0.001 for every item.")
@@ -2184,6 +2185,12 @@ export default function BillingWorkspace({
     }
     if (invoiceEditTotals.totalPaise <= 0) {
       setInvoiceEditError("An edited paid bill must still have a total above ₹0. Reduce the discount or add another item.")
+      return
+    }
+    // Open during the click so the browser won't block printing after the save.
+    const printWindow = printWidth ? openThermalPrintWindow(printWidth) : null
+    if (printWidth && !printWindow) {
+      setInvoiceEditError("Allow pop-ups to save and print, or choose Save and close bill.")
       return
     }
     setBusy(true)
@@ -2203,13 +2210,25 @@ export default function BillingWorkspace({
       refreshSales()
       setEditingInvoice(false)
       setSelectedSale(null)
-      setMessage(`${invoiceNumber} updated and closed.`)
+      let saveMessage = `${invoiceNumber} updated and closed.`
+      if (printWidth && printWindow) {
+        try {
+          const updatedSale = await apiRequest<any>(`/billing/invoices/${id}?businessId=${merchant.id}`)
+          if (!printSaleReceipt(updatedSale, printWidth, printWindow))
+            saveMessage = `${invoiceNumber} was saved. Reopen it in Sales to print again.`
+        } catch {
+          printWindow.close()
+          saveMessage = `${invoiceNumber} was saved, but the print preview could not load. Reopen it in Sales to print again.`
+        }
+      }
+      setMessage(saveMessage)
       const refresh = await Promise.allSettled([
         loadCatalog(), onDataChanged(),
       ])
       if (refresh.some((result) => result.status === "rejected"))
-        setMessage(`${invoiceNumber} was saved. Refresh Sales to reload the latest data.`)
+        setMessage(`${saveMessage} Refresh Sales to reload the latest data.`)
     } catch (error) {
+      printWindow?.close()
       setInvoiceEditError(
         error instanceof Error ? error.message : "Unable to update invoice.",
       )
@@ -2305,8 +2324,10 @@ export default function BillingWorkspace({
   const openThermalReceipt = (
     data: ThermalReceiptData,
     width: ThermalReceiptWidth,
+    popup?: Window,
   ) => {
-    if (printThermalReceipt(data, width)) return true
+    const barcodes = new Map(catalog.flatMap((item) => item.barcode ? [[item.id, item.barcode] as const] : []))
+    if (printThermalReceipt({ ...data, catalogBarcodes: barcodes }, width, popup)) return true
     setMessage("Allow popups for this site to print the receipt.")
     return false
   }
@@ -2349,10 +2370,9 @@ export default function BillingWorkspace({
     )
   }
 
-  const printHistoricalReceipt = (width: ThermalReceiptWidth) => {
-    if (!selectedSale?.invoice || !settings || editingInvoice) return
-    const invoice = selectedSale.invoice
-    trackPrint("invoice.print", invoice.id)
+  const printSaleReceipt = (sale: typeof selectedSale, width: ThermalReceiptWidth, popup?: Window) => {
+    if (!sale?.invoice || !settings) return false
+    const invoice = sale.invoice
     const snapshot =
       invoice.seller_snapshot && typeof invoice.seller_snapshot === "object"
         ? invoice.seller_snapshot
@@ -2367,7 +2387,7 @@ export default function BillingWorkspace({
       stateName: snapshot.stateName || fallbackSeller.stateName,
       postalCode: snapshot.postalCode || fallbackSeller.postalCode,
     }
-    openThermalReceipt(
+    const opened = openThermalReceipt(
       {
         seller,
         invoiceNumber: invoice.invoice_number,
@@ -2377,18 +2397,21 @@ export default function BillingWorkspace({
         placeOfSupplyCode: invoice.place_of_supply_code,
         customerName: invoice.customer_name,
         customerPhone: invoice.customer_phone,
-        totals: historicalInvoiceTotals(selectedSale),
-        payments: historicalInvoicePayments(selectedSale),
+        totals: historicalInvoiceTotals(sale),
+        payments: historicalInvoicePayments(sale),
         pointsAwarded: Number(invoice.points_awarded),
         pointsReversed: Number(invoice.points_reversed),
         refundedPaise: Number(invoice.refunded_paise),
         footerNote: snapshot.receiptFooter ?? settings.receiptFooter,
-        creditNoteNumbers: selectedSale.creditNotes.map(
+        creditNoteNumbers: sale.creditNotes.map(
           (note: any) => note.credit_note_number,
         ),
       },
       width,
+      popup,
     )
+    if (opened) trackPrint("invoice.print", invoice.id)
+    return opened
   }
 
   return (
@@ -2834,22 +2857,30 @@ export default function BillingWorkspace({
                               })
                             }
                           />
-                          <input
-                            type="number"
-                            min="0"
-                            placeholder="Discount ₹"
-                            disabled={line.lineType === "return"}
-                            value={line.lineDiscountPaise / 100 || ""}
-                            onChange={(event) =>
-                              updateLine(line.id, {
-                                lineDiscountPaise: rupeesToPaise(
-                                  event.target.value,
-                                ),
-                                automaticDiscountType: undefined,
-                                automaticDiscountValue: undefined,
-                              })
-                            }
-                          />
+                          <div className="min-w-0 gap-1">
+                            <p className="m-0 text-sm leading-snug">
+                              {line.itemType === "product" ? "MRP" : "Unit price"}{" "}
+                              <b className="wrap-anywhere tabular-nums">{formatInr(line.unitPricePaise)}</b>
+                            </p>
+                            <input
+                              className="min-h-11"
+                              type="number"
+                              min="0"
+                              aria-label={`Discount for ${line.name} in rupees`}
+                              placeholder="Discount ₹"
+                              disabled={line.lineType === "return"}
+                              value={line.lineDiscountPaise / 100 || ""}
+                              onChange={(event) =>
+                                updateLine(line.id, {
+                                  lineDiscountPaise: rupeesToPaise(
+                                    event.target.value,
+                                  ),
+                                  automaticDiscountType: undefined,
+                                  automaticDiscountValue: undefined,
+                                })
+                              }
+                            />
+                          </div>
                           <button
                             onClick={() =>
                               setCart((items) =>
@@ -4463,9 +4494,14 @@ export default function BillingWorkspace({
                     >
                       Cancel
                     </WorkspaceButton>
-                    <WorkspaceButton disabled={busy} onClick={saveInvoiceEdits}>
+                    <WorkspaceButton disabled={busy} onClick={() => void saveInvoiceEdits()}>
                       {busy ? <InlineLoading label="Saving bill" /> : "Save and close bill"}
                     </WorkspaceButton>
+                    {([58, 80] as const).map((width) => (
+                      <WorkspaceButton key={width} secondary disabled={busy} onClick={() => void saveInvoiceEdits(width)}>
+                        Save &amp; print {width} mm
+                      </WorkspaceButton>
+                    ))}
                   </>
                 ) : (
                   <WorkspaceButton
@@ -4487,14 +4523,14 @@ export default function BillingWorkspace({
                     <WorkspaceButton
                       secondary
                       disabled={busy}
-                      onClick={() => printHistoricalReceipt(80)}
+                      onClick={() => printSaleReceipt(selectedSale, 80)}
                     >
                       Print 80 mm
                     </WorkspaceButton>
                     <WorkspaceButton
                       secondary
                       disabled={busy}
-                      onClick={() => printHistoricalReceipt(58)}
+                      onClick={() => printSaleReceipt(selectedSale, 58)}
                     >
                       Print 58 mm
                     </WorkspaceButton>

@@ -20,6 +20,7 @@ type ThermalReceiptBase = {
   customerName?: string
   customerPhone?: string
   totals: BillingTotals
+  catalogBarcodes?: ReadonlyMap<string, string>
   footerNote?: string
 }
 
@@ -95,16 +96,18 @@ export function buildThermalReceiptHtml(
   const customer = data.customerName || "Walk-in"
   const phone = maskPhone(data.customerPhone)
   const itemRows = data.totals.lines
-    .map(
-      (line) => `<section class="item">
+    .map((line) => {
+      const barcode = line.catalogItemId ? data.catalogBarcodes?.get(line.catalogItemId)?.trim() : undefined
+      return `<section class="item">
         <div class="item-name">${line.lineType === "return" ? "RETURN · " : ""}${escapeHtml(line.name)}</div>
         <div class="item-detail">
           <span>HSN ${escapeHtml(line.hsnSac)} · GST ${escapeHtml(line.gstRateBps / 100)}%</span>
           <span>${escapeHtml(formatQuantity(line.quantity))} ${escapeHtml(line.unit)} × ${escapeHtml(formatInr(line.unitPricePaise))}</span>
           <strong>${escapeHtml(formatInr(line.totalPaise))}</strong>
         </div>
-      </section>`,
-    )
+        ${barcode ? `<div class="item-barcode">Barcode: ${escapeHtml(barcode)}</div>` : ""}
+      </section>`
+    })
     .join("")
   const totalRows = [
     moneyRow("Normal purchase MRP", data.totals.purchaseSubtotalPaise),
@@ -158,26 +161,28 @@ export function buildThermalReceiptHtml(
   <meta charset="utf-8">
   <title>${isEstimate ? "Price estimate" : escapeHtml(data.invoiceNumber)}</title>
   <style>
-    @page { size: ${width}mm auto; margin: ${margin}mm; }
+    @page { margin: ${margin}mm; }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; color: #000; background: #fff; }
     body {
       width: 100%;
-      font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-      font-size: ${isNarrow ? "9.5px" : "11px"};
-      line-height: 1.35;
+      max-width: ${width - 2 * margin}mm;
+      font-family: Arial, "Noto Sans", "Segoe UI", sans-serif;
+      font-size: ${isNarrow ? "9pt" : "9.5pt"};
+      font-weight: 400;
+      line-height: 1.3;
       overflow-wrap: anywhere;
       font-variant-numeric: tabular-nums;
     }
     h1, h2, p { margin: 0; }
     header { text-align: center; }
-    h1 { font-size: ${isNarrow ? "14px" : "17px"}; line-height: 1.2; }
+    h1 { font-size: ${isNarrow ? "11pt" : "12pt"}; line-height: 1.2; }
     .address { margin-top: 3px; }
-    .tax-title { margin-top: 7px; font-size: ${
-      isNarrow ? "11px" : "13px"
+    .tax-title { margin-top: 5px; font-size: ${
+      isNarrow ? "9pt" : "10pt"
     }; letter-spacing: .08em; }
     .gstin { margin-top: 3px; font-weight: 700; }
-    .separator { margin: 7px 0; border-top: 1px dashed #000; }
+    .separator { margin: 5px 0; border-top: 1px dashed #000; }
     .meta { display: grid; gap: 2px; }
     .meta-row, .money-row, .payment-row {
       display: flex;
@@ -185,7 +190,7 @@ export function buildThermalReceiptHtml(
       align-items: flex-start;
       gap: 7px;
     }
-    .meta-row span:first-child, .money-row span:first-child { flex: 0 0 auto; }
+    .meta-row > *, .money-row > *, .payment-row > * { min-width: 0; }
     .meta-row strong, .money-row strong, .payment-row strong { text-align: right; }
     .status {
       margin: 6px 0;
@@ -202,42 +207,35 @@ export function buildThermalReceiptHtml(
       font-weight: 800;
       text-transform: uppercase;
     }
-    .item { padding: 4px 0; border-top: 1px dotted #777; }
+    .item { padding: 4px 0; border-top: 1px solid #000; break-inside: avoid; }
     .item:first-of-type { border-top: 0; }
-    .item-name { font-weight: 800; }
+    .item-name { font-weight: 700; }
     .item-detail {
       display: grid;
-      grid-template-columns: ${isNarrow ? "1fr auto" : "1.25fr 1fr auto"};
+      grid-template-columns: minmax(0, 1fr) minmax(0, auto);
       gap: 2px 7px;
       margin-top: 2px;
-      color: #111;
-      font-size: ${isNarrow ? "8.5px" : "10px"};
     }
+    .item-detail span:first-child { grid-column: 1 / -1; }
     .item-detail strong { text-align: right; }
-    ${
-      isNarrow
-        ? `.item-detail span:first-child { grid-column: 1 / -1; }
-           .item-detail strong { grid-column: 2; grid-row: 2; }`
-        : ""
-    }
+    .item-barcode { margin-top: 2px; font-size: 9pt; font-weight: 400; }
     .totals, .payments { display: grid; gap: 2px; }
     .grand-total {
       margin-top: 4px;
       padding-top: 5px;
       border-top: 1px dashed #000;
-      font-size: ${isNarrow ? "13px" : "15px"};
-      font-weight: 800;
+      font-size: ${isNarrow ? "10pt" : "11pt"};
+      font-weight: 700;
     }
     .section-title { margin-bottom: 3px; font-weight: 800; text-transform: uppercase; }
-    .payment-row small { display: block; font-size: .85em; }
+    .payment-row small { display: block; font-size: inherit; }
     .refund { margin-top: 7px; padding: 5px; border: 1px solid #000; font-weight: 700; }
     footer { margin-top: 9px; text-align: center; }
     footer strong { display: block; margin-top: 5px; font-size: ${
-      isNarrow ? "11px" : "12px"
+      isNarrow ? "10pt" : "11pt"
     }; }
     .footer-note {
       margin-top: 5px;
-      font-size: ${isNarrow ? "8.5px" : "9.5px"};
       line-height: 1.4;
       white-space: pre-wrap;
     }
@@ -298,16 +296,20 @@ export function buildThermalReceiptHtml(
 </html>`
 }
 
-export function printThermalReceipt(
-  data: ThermalReceiptData,
-  width: ThermalReceiptWidth,
-) {
-  const popup = window.open(
+export function openThermalPrintWindow(width: ThermalReceiptWidth) {
+  return window.open(
     "",
     "_blank",
     `width=${width === 58 ? 340 : 440},height=720`,
   )
-  if (!popup) return false
+}
+
+export function printThermalReceipt(
+  data: ThermalReceiptData,
+  width: ThermalReceiptWidth,
+  popup = openThermalPrintWindow(width),
+) {
+  if (!popup || popup.closed) return false
   popup.document.open()
   popup.document.write(buildThermalReceiptHtml(data, width))
   popup.document.close()

@@ -99,7 +99,7 @@ describe("thermal receipt", () => {
   })
   it.each([58, 80] as const)("uses the %i mm layout for an unpaid estimate without invoice or payment data", (width) => {
     const html = buildThermalReceiptHtml({ ...receipt(), kind: "estimate" }, width)
-    expect(html).toContain(`@page { size: ${width}mm auto`)
+    expect(html).toContain(`max-width: ${width === 58 ? 53 : 74}mm`)
     expect(html).toContain("PRICE ESTIMATE")
     expect(html).toContain("UNPAID · NOT A TAX INVOICE")
     expect(html).toContain("Cotton shirt")
@@ -115,7 +115,7 @@ describe("thermal receipt", () => {
 
   it("renders a full 80 mm GST receipt", () => {
     const html = buildThermalReceiptHtml(receipt(), 80)
-    expect(html).toContain("@page { size: 80mm auto")
+    expect(html).toMatch(/body \{[^}]*font-size: 9\.5pt/)
     expect(html).toContain("TAX INVOICE")
     expect(html).toContain("Normal purchase MRP")
     expect(html).toContain("Item discount")
@@ -128,9 +128,35 @@ describe("thermal receipt", () => {
 
   it("uses the narrow item layout for 58 mm receipts", () => {
     const html = buildThermalReceiptHtml(receipt(), 58)
-    expect(html).toContain("@page { size: 58mm auto")
+    expect(html).toMatch(/body \{[^}]*font-size: 9pt/)
     expect(html).toContain(".item-detail span:first-child")
     expect(html).toContain("Cotton shirt")
+  })
+
+  it.each([58, 80] as const)("prints barcode values as text on %i mm invoices and estimates", (width) => {
+    const data = receipt()
+    data.totals.lines = [
+      line({ catalogItemId: "shirt" }),
+      line({ id: "second", name: "Belt", catalogItemId: "belt" }),
+      line({ id: "third", name: "Custom item" }),
+    ]
+    const catalogBarcodes = new Map([["shirt", "0123456789012"], ["belt", "BELT-42"]])
+    for (const kind of ["invoice", "estimate"] as const) {
+      const html = buildThermalReceiptHtml({ ...data, kind, catalogBarcodes }, width)
+      const items = html.split('<section class="item">').slice(1)
+      expect(items[0]).toMatch(/Cotton shirt[\s\S]*<div class="item-barcode">Barcode: 0123456789012<\/div>/)
+      expect(items[1]).toMatch(/Belt[\s\S]*<div class="item-barcode">Barcode: BELT-42<\/div>/)
+      expect(items[2]).not.toContain("Barcode:")
+      expect(html).not.toContain("<svg")
+    }
+  })
+
+  it("escapes barcode text", () => {
+    const data = receipt()
+    data.totals.lines = [line({ catalogItemId: "shirt" })]
+    const html = buildThermalReceiptHtml({ ...data, catalogBarcodes: new Map([["shirt", "<CODE>".repeat(10)]]) }, 58)
+    expect(html).toContain("Barcode: &lt;CODE&gt;")
+    expect(html).not.toContain("<svg")
   })
 
   it("omits zero-value optional totals", () => {
