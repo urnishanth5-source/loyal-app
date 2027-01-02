@@ -30,6 +30,7 @@ import { catalogStockTotal } from "./billing/catalogStockTotals"
 import StockMovementReport, { movementReportLabels } from "./billing/StockMovementReport"
 import {
   defaultStockMovementRules,
+  normalizeStockMovementRules,
   validStockMovementRules,
   type StockMovementBucket,
 } from "../supabase/functions/server/stock_movement_rules"
@@ -73,8 +74,10 @@ type ReportView = "stock" | "sold" | StockMovementBucket
 const movementViews = ["fast", "slow", "dead"] as const
 const movementRuleFields = [
   ["Fast-moving days", "fastDays", 1, 3650, 1],
-  ["Minimum units sold for fast-moving", "fastMinimum", 0.001, 99999999999.999, 0.001],
+  ["Minimum sold for fast-moving (%)", "fastMinimumPercent", 0.01, 100, 0.01],
   ["Slow-moving days", "slowDays", 1, 3650, 1],
+  ["Slow-moving range: minimum sold (%)", "slowMinimumPercent", 0, 100, 0.01],
+  ["Slow-moving range: maximum sold (%)", "slowMaximumPercent", 0, 100, 0.01],
   ["Dead-stock days", "deadDays", 1, 3650, 1],
 ] as const
 type SoldReportItem = {
@@ -292,9 +295,7 @@ const normalizeBillingSettings = (
   ...fallback,
   ...value,
   receiptFooter: value.receiptFooter ?? fallback.receiptFooter ?? "",
-  stockMovementRules: validStockMovementRules(value.stockMovementRules)
-    ? value.stockMovementRules
-    : fallback.stockMovementRules,
+  stockMovementRules: normalizeStockMovementRules(value.stockMovementRules ?? fallback.stockMovementRules),
   barcodeLabel: normalizeBarcodeLabelSettings({
     ...fallback.barcodeLabel,
     ...(value.barcodeLabel ?? {}),
@@ -1310,7 +1311,7 @@ export default function BillingWorkspace({
     event.preventDefault()
     if (!settingsReady || busy) return
     if (!validStockMovementRules(settingsDraft.stockMovementRules)) {
-      setMessage("Stock movement days must increase from Fast to Slow to Dead. Enter a positive fast sales quantity.")
+      setMessage("Stock movement days must increase from Fast to Slow to Dead. Enter a Fast percentage above 0% and a valid Slow range (minimum no greater than maximum).")
       return
     }
     setBusy(true)
@@ -5295,17 +5296,17 @@ export default function BillingWorkspace({
             <fieldset className="grid gap-3 rounded-xl border border-current/20 p-4">
               <legend className="px-2 font-bold">Stock movement reports</legend>
               <p className="text-sm">
-                Days are counted from when each stock batch was added. Fast-moving stock must meet the sales quantity within its day limit. Excel additions need a Stock Added Date.
+                Percentages use each batch’s starting stock. For example, a batch of 25 reaches a 60% Fast target when 15 units sell within the Fast days. After the Slow days, a batch with stock remaining qualifies if its net sold percentage is within the Slow range.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {movementRuleFields.map(([label, field, min, max, step]) => (
                   <label key={field}>
                     {label}
                     <input className="field min-h-11" type="number" required min={min} max={max}
-                      step={step} value={settingsDraft.stockMovementRules[field] || ""}
+                      step={step} value={Number.isFinite(settingsDraft.stockMovementRules[field]) ? settingsDraft.stockMovementRules[field] : ""}
                       onChange={(event) => setSettingsDraft((current) => ({
                         ...current,
-                        stockMovementRules: { ...current.stockMovementRules, [field]: Number(event.target.value) },
+                        stockMovementRules: { ...current.stockMovementRules, [field]: event.target.valueAsNumber },
                       }))} />
                   </label>
                 ))}

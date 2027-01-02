@@ -27,6 +27,7 @@ type ReportResult = {
   remaining: number
 }
 const units = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 })
+const percent = new Intl.NumberFormat("en-IN", { style: "percent", maximumFractionDigits: 2 })
 const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "UTC" })
 const pageSize = 50
 const unique = (values: (string | undefined)[]) => [...new Set(values.filter((value): value is string => Boolean(value)))]
@@ -70,9 +71,9 @@ export default function StockMovementReport({
   const data = current?.data
   const rules = settings.stockMovementRules
   const description = bucket === "fast"
-    ? `At least ${units.format(rules.fastMinimum)} units sold within ${rules.fastDays} days of adding stock.`
+    ? `At least ${percent.format(rules.fastMinimumPercent / 100)} of the starting stock sold within ${rules.fastDays} days.`
     : bucket === "slow"
-      ? `Stock remaining after ${rules.slowDays} days that did not qualify as fast or dead.`
+      ? `Stock remaining after ${rules.slowDays} days, with ${percent.format(rules.slowMinimumPercent / 100)}–${percent.format(rules.slowMaximumPercent / 100)} sold. Fast and Dead batches are excluded.`
       : `Stock remaining after ${rules.deadDays} days with no net sales.`
   return (
     <section className="billing-panel" aria-label={movementReportLabels[bucket]}>
@@ -140,9 +141,9 @@ export default function StockMovementReport({
                 </div>
                 <dl className="grid shrink-0 grid-cols-2 gap-x-4 gap-y-1 text-sm sm:text-right">
                   <div><dt>Starting</dt><dd className="font-bold">{units.format(row.starting)} {row.item.unit}</dd></div>
-                  <div><dt>Net sold</dt><dd className="font-bold">{units.format(row.sold)}</dd></div>
+                  <div><dt>Net sold</dt><dd className="font-bold">{units.format(row.sold)} ({percent.format(row.sold / row.starting)})</dd></div>
                   <div><dt>Remaining</dt><dd className="font-bold">{units.format(row.remaining)}</dd></div>
-                  {bucket === "fast" && <div><dt>Sold in fast window</dt><dd className="font-bold">{units.format(row.fastSold)}</dd></div>}
+                  {bucket === "fast" && <div><dt>Sold in fast window</dt><dd className="font-bold">{units.format(row.fastSold)} ({percent.format(row.fastSold / row.starting)})</dd></div>}
                 </dl>
               </li>
             ))}

@@ -25,8 +25,10 @@ export const billingSettingsWereSaved = (
     saved.receiptFooter === submitted.receiptFooter.trim() &&
     (!submitted.stockMovementRules || (
       submitted.stockMovementRules.fastDays === saved.stockMovementRules?.fastDays &&
-      submitted.stockMovementRules.fastMinimum === saved.stockMovementRules?.fastMinimum &&
+      submitted.stockMovementRules.fastMinimumPercent === saved.stockMovementRules?.fastMinimumPercent &&
       submitted.stockMovementRules.slowDays === saved.stockMovementRules?.slowDays &&
+      submitted.stockMovementRules.slowMinimumPercent === saved.stockMovementRules?.slowMinimumPercent &&
+      submitted.stockMovementRules.slowMaximumPercent === saved.stockMovementRules?.slowMaximumPercent &&
       submitted.stockMovementRules.deadDays === saved.stockMovementRules?.deadDays
     )) &&
     label != null &&

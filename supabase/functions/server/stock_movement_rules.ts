@@ -1,7 +1,9 @@
 export const defaultStockMovementRules = {
   fastDays: 7,
-  fastMinimum: 5,
+  fastMinimumPercent: 60,
   slowDays: 30,
+  slowMinimumPercent: 20,
+  slowMaximumPercent: 40,
   deadDays: 60,
 }
 
@@ -32,9 +34,31 @@ export function parseStockAddedDate(value: unknown, today = stockBusinessDate())
 
 export function validStockMovementRules(value: unknown): value is StockMovementRules {
   if (!value || typeof value !== "object") return false
-  const { fastDays, fastMinimum, slowDays, deadDays } = value as StockMovementRules
+  const { fastDays, fastMinimumPercent, slowDays, slowMinimumPercent, slowMaximumPercent, deadDays } = value as StockMovementRules
   return [fastDays, slowDays, deadDays].every((day) => Number.isInteger(day) && day >= 1 && day <= 3650) &&
     fastDays < slowDays && slowDays < deadDays &&
-    Number.isFinite(fastMinimum) && fastMinimum > 0 && fastMinimum <= 99999999999.999 &&
-    Number(fastMinimum.toFixed(3)) === fastMinimum
+    [fastMinimumPercent, slowMinimumPercent, slowMaximumPercent].every((percent) =>
+      Number.isFinite(percent) && percent >= 0 && percent <= 100 && Number(percent.toFixed(2)) === percent) &&
+    fastMinimumPercent > 0 && slowMinimumPercent <= slowMaximumPercent
+}
+
+export function normalizeStockMovementRules(value: unknown): StockMovementRules {
+  if (!value || typeof value !== "object") return { ...defaultStockMovementRules }
+  const { fastDays, fastMinimumPercent, slowDays, slowMinimumPercent, slowMaximumPercent, deadDays } =
+    value as Partial<StockMovementRules>
+  const dayRules = {
+    ...defaultStockMovementRules,
+    fastDays: fastDays ?? defaultStockMovementRules.fastDays,
+    slowDays: slowDays ?? defaultStockMovementRules.slowDays,
+    deadDays: deadDays ?? defaultStockMovementRules.deadDays,
+  }
+  if (!validStockMovementRules(dayRules)) return { ...defaultStockMovementRules }
+  const rules = {
+    ...dayRules,
+    fastMinimumPercent: fastMinimumPercent ?? dayRules.fastMinimumPercent,
+    slowMinimumPercent: slowMinimumPercent ?? dayRules.slowMinimumPercent,
+    slowMaximumPercent: slowMaximumPercent ?? dayRules.slowMaximumPercent,
+  }
+  // Legacy settings retain their dates; a fixed number of units cannot become a percentage.
+  return validStockMovementRules(rules) ? rules : dayRules
 }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { replayStockMovement, type StockMovementEvent } from "./stock_movement"
-import { defaultStockMovementRules as rules, parseStockAddedDate, stockBusinessDate, validStockMovementRules } from "./stock_movement_rules"
+import {
+  defaultStockMovementRules as rules,
+  normalizeStockMovementRules,
+  parseStockAddedDate,
+  stockBusinessDate,
+  validStockMovementRules,
+} from "./stock_movement_rules"
 
 const event = (tx: number, time: string, kind: StockMovementEvent["kind"], quantity: number, overrides: Partial<StockMovementEvent> = {}): StockMovementEvent => ({
   id: tx, transaction_id: String(tx), occurred_at: time, kind, quantity,
@@ -13,15 +19,19 @@ const sale = (tx: number, day: number, units: number, invoice = "invoice", line 
   event(tx, time(day), "balance", -units),
   event(tx, time(day), "purchase", units, { invoice_id: invoice, line_id: line }),
 ]
-const report = (events: StockMovementEvent[], today = "2026-04-01") => replayStockMovement(events, rules, today)
+const report = (events: StockMovementEvent[], today = "2026-04-01") =>
+  replayStockMovement(events, { ...rules, slowMinimumPercent: 0, slowMaximumPercent: 100 }, today)
 
 describe("stock movement rules and replay", () => {
   it("uses India calendar dates and validates independent thresholds", () => {
     expect(stockBusinessDate(new Date("2026-01-01T18:30:00Z"))).toBe("2026-01-02")
     expect(validStockMovementRules(rules)).toBe(true)
-    expect(validStockMovementRules({ ...rules, fastMinimum: 1.125 })).toBe(true)
+    expect(validStockMovementRules({ ...rules, fastMinimumPercent: 1.25 })).toBe(true)
     expect(validStockMovementRules({ ...rules, fastDays: rules.slowDays })).toBe(false)
-    expect(validStockMovementRules({ ...rules, fastMinimum: 0.0001 })).toBe(false)
+    expect(validStockMovementRules({ ...rules, fastMinimumPercent: 0.001 })).toBe(false)
+    expect(validStockMovementRules({ ...rules, fastMinimumPercent: 0 })).toBe(false)
+    expect(validStockMovementRules({ ...rules, slowMinimumPercent: 80, slowMaximumPercent: 20 })).toBe(false)
+    expect(validStockMovementRules({ ...rules, slowMinimumPercent: 0, slowMaximumPercent: 100 })).toBe(true)
     expect(parseStockAddedDate(" ", "2026-01-01")).toBeNull()
     expect(() => parseStockAddedDate("2026-02-30", "2026-03-01")).toThrow("valid")
     expect(() => parseStockAddedDate("2026-01-02", "2026-01-01")).toThrow("future")
@@ -31,7 +41,31 @@ describe("stock movement rules and replay", () => {
     const history = [receipt(1, 1, 5), ...sale(2, 8, 5)]
     expect(report(history).batches).toEqual([expect.objectContaining({ bucket: "fast", sold: 5, remaining: 0, fastSold: 5 })])
     expect(report([receipt(1, 1, 6), ...sale(2, 9, 5)]).batches[0]).toMatchObject({ bucket: "slow", fastSold: 0 })
-    expect(replayStockMovement(history, { ...rules, fastMinimum: 6 }, "2026-04-01").batches).toEqual([])
+    expect(report([receipt(1, 1, 25), ...sale(2, 8, 15)]).batches[0]).toMatchObject({ bucket: "fast", fastSold: 15 })
+    expect(report([receipt(1, 1, 25), ...sale(2, 8, 14.999)]).batches[0]).toMatchObject({ bucket: "slow" })
+    expect(report([receipt(1, 1, 25), ...sale(2, 9, 15)]).batches[0]).toMatchObject({ bucket: "slow", fastSold: 0 })
+  })
+
+  it("includes both slow range endpoints and excludes batches outside the range", () => {
+    const results = (sold: number, today = "2026-01-31") =>
+      replayStockMovement([receipt(1, 1, 25), ...sale(2, 10, sold)], rules, today).batches
+    for (const sold of [5, 7.5, 10]) expect(results(sold)[0]).toMatchObject({ bucket: "slow", sold })
+    expect(results(4.999)).toEqual([])
+    expect(results(10.001)).toEqual([])
+    expect(results(7.5, "2026-01-30")).toEqual([])
+  })
+
+  it("keeps Fast and Dead ahead of an overlapping Slow range", () => {
+    const overlapping = { ...rules, slowMinimumPercent: 0, slowMaximumPercent: 100 }
+    expect(replayStockMovement([receipt(1, 1, 25), ...sale(2, 8, 15)], overlapping, "2026-04-01").batches[0].bucket).toBe("fast")
+    expect(replayStockMovement([receipt(1, 1, 25)], overlapping, "2026-04-01").batches[0].bucket).toBe("dead")
+  })
+
+  it("keeps existing day limits without treating legacy fixed units as a percentage", () => {
+    expect(normalizeStockMovementRules({ fastDays: 10, fastMinimum: 5, slowDays: 21, deadDays: 90 }))
+      .toEqual({ ...rules, fastDays: 10, slowDays: 21, deadDays: 90 })
+    const configured = { ...rules, fastMinimumPercent: 75, slowMinimumPercent: 0, slowMaximumPercent: 10 }
+    expect(normalizeStockMovementRules(configured)).toEqual(configured)
   })
 
   it("keeps pending, slow, and dead mutually exclusive and supports fractional stock", () => {

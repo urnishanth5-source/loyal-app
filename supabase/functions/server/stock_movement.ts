@@ -36,6 +36,8 @@ export type StockMovementBatch = {
 
 const millis = (quantity: number) => Math.round(quantity * 1000)
 const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86400000
+const percentDifference = (sold: number, starting: number, percent: number) =>
+  BigInt(sold) * 10_000n - BigInt(starting) * BigInt(Math.round(percent * 100))
 
 // Events arrive in journal order for one product. Balance changes are authoritative;
 // line events explain which part of a transaction was a sale or a return.
@@ -214,9 +216,11 @@ export function replayStockMovement(events: StockMovementEvent[], rules: StockMo
     if (!batch.date) continue
     const age = daysBetween(batch.date, today)
     const { sold, fast } = soldByBatch.get(batch) ?? { sold: 0, fast: 0 }
-    const bucket = fast >= millis(rules.fastMinimum) ? "fast"
+    const bucket = percentDifference(fast, batch.starting, rules.fastMinimumPercent) >= 0n ? "fast"
       : batch.remaining > 0 && age >= rules.deadDays && sold === 0 ? "dead"
-      : batch.remaining > 0 && age >= rules.slowDays ? "slow"
+      : batch.remaining > 0 && age >= rules.slowDays &&
+        percentDifference(sold, batch.starting, rules.slowMinimumPercent) >= 0n &&
+        percentDifference(sold, batch.starting, rules.slowMaximumPercent) <= 0n ? "slow"
       : null
     if (bucket) classified.push({
       id: batch.id, date: batch.date, source: batch.source, age, bucket,

@@ -13,7 +13,7 @@ import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import { invoiceEditAmounts } from "./billing_invoice_edit.ts"
 import { replayStockMovement, type StockMovementEvent } from "./stock_movement.ts"
-import { defaultStockMovementRules, parseStockAddedDate, validStockMovementRules } from "./stock_movement_rules.ts"
+import { normalizeStockMovementRules, parseStockAddedDate, validStockMovementRules } from "./stock_movement_rules.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
 import {
   allSubscriptionCapabilities,
@@ -2686,9 +2686,7 @@ const billingSettingsResponse = (row: any) =>
         creditNotePrefix: row.credit_note_prefix,
         pointsPerRupee: Number(row.points_per_rupee),
         receiptFooter: row.receipt_footer ?? "",
-        stockMovementRules: validStockMovementRules(row.stock_movement_rules)
-          ? row.stock_movement_rules
-          : defaultStockMovementRules,
+        stockMovementRules: normalizeStockMovementRules(row.stock_movement_rules),
         barcodeLabel: {
           sheetWidthMm: Number(row.barcode_label_settings?.sheetWidthMm ?? 100),
           sheetHeightMm: Number(
@@ -2803,7 +2801,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   if (body.stockMovementRules !== undefined && !validStockMovementRules(body.stockMovementRules))
-    return c.json({ error: "Enter increasing Fast, Slow, and Dead days (1–3650) and a positive fast sales quantity with up to three decimals." }, 400)
+    return c.json({ error: "Enter increasing Fast, Slow, and Dead days (1–3650), a fast percentage above 0%, and a slow range between 0% and 100% with the minimum no greater than the maximum." }, 400)
   const gstin = String(body.gstin ?? "")
     .trim()
     .toUpperCase()
@@ -2957,12 +2955,7 @@ app.put(`${prefix}/billing/settings`, async (c) => {
       .slice(0, 500),
     barcode_label_settings: barcodeLabel,
     ...(body.stockMovementRules === undefined ? {} : {
-      stock_movement_rules: {
-        fastDays: body.stockMovementRules.fastDays,
-        fastMinimum: body.stockMovementRules.fastMinimum,
-        slowDays: body.stockMovementRules.slowDays,
-        deadDays: body.stockMovementRules.deadDays,
-      },
+      stock_movement_rules: normalizeStockMovementRules(body.stockMovementRules),
     }),
     catalog_custom_fields: catalogCustomFields,
     catalog_option_values: {
@@ -4589,7 +4582,7 @@ app.get(`${prefix}/billing/reports/stock-movement`, async (c) => {
     console.error("Stock movement snapshot failed", { code: error?.code })
     return c.json({ error: "Unable to load stock movement. Try again." }, 503)
   }
-  const rules = validStockMovementRules(data.rules) ? data.rules : defaultStockMovementRules
+  const rules = normalizeStockMovementRules(data.rules)
   const rows = (data.products as { item: any; events: StockMovementEvent[] }[]).flatMap(({ item, events }) => {
     const result = replayStockMovement(events, rules, data.today)
     if (result.balance !== Number(item.stock_quantity)) {
