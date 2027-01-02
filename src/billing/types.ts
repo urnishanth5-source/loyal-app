@@ -1,3 +1,5 @@
+import type { StockMovementRules } from "../../supabase/functions/server/stock_movement_rules"
+
 export type GstRateBps = 0 | 500 | 1200 | 1800 | 2800
 
 export type BarcodeLabelSettings = {
@@ -35,6 +37,7 @@ export type BillingSettings = {
   creditNotePrefix: string
   pointsPerRupee: number
   receiptFooter: string
+  stockMovementRules: StockMovementRules
   barcodeLabel: BarcodeLabelSettings
   catalogCustomFields: string[]
   catalogCustomOptions: Record<string, string[]>

@@ -12,6 +12,8 @@ import { matchesCatalogPrice, readPlanSettings } from "./subscription_catalog.ts
 import { registerPlanAdminRoutes } from "./plan_admin_routes.ts"
 import { readRewardCoupon, rewardCouponAmount } from "./reward_coupon.ts"
 import { invoiceEditAmounts } from "./billing_invoice_edit.ts"
+import { replayStockMovement, type StockMovementEvent } from "./stock_movement.ts"
+import { defaultStockMovementRules, parseStockAddedDate, validStockMovementRules } from "./stock_movement_rules.ts"
 import { requireSignupOtp, sendSignupOtp, SignupOtpError, signupOtpIdentity } from "./signup_otp.ts"
 import {
   allSubscriptionCapabilities,
@@ -2684,6 +2686,9 @@ const billingSettingsResponse = (row: any) =>
         creditNotePrefix: row.credit_note_prefix,
         pointsPerRupee: Number(row.points_per_rupee),
         receiptFooter: row.receipt_footer ?? "",
+        stockMovementRules: validStockMovementRules(row.stock_movement_rules)
+          ? row.stock_movement_rules
+          : defaultStockMovementRules,
         barcodeLabel: {
           sheetWidthMm: Number(row.barcode_label_settings?.sheetWidthMm ?? 100),
           sheetHeightMm: Number(
@@ -2797,6 +2802,8 @@ app.put(`${prefix}/billing/settings`, async (c) => {
   const businessId = Number(body.businessId)
   if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
+  if (body.stockMovementRules !== undefined && !validStockMovementRules(body.stockMovementRules))
+    return c.json({ error: "Enter increasing Fast, Slow, and Dead days (1–3650) and a positive fast sales quantity with up to three decimals." }, 400)
   const gstin = String(body.gstin ?? "")
     .trim()
     .toUpperCase()
@@ -2949,6 +2956,14 @@ app.put(`${prefix}/billing/settings`, async (c) => {
       .trim()
       .slice(0, 500),
     barcode_label_settings: barcodeLabel,
+    ...(body.stockMovementRules === undefined ? {} : {
+      stock_movement_rules: {
+        fastDays: body.stockMovementRules.fastDays,
+        fastMinimum: body.stockMovementRules.fastMinimum,
+        slowDays: body.stockMovementRules.slowDays,
+        deadDays: body.stockMovementRules.deadDays,
+      },
+    }),
     catalog_custom_fields: catalogCustomFields,
     catalog_option_values: {
       brands: textOptions("brands"),
@@ -3132,6 +3147,12 @@ const catalogRow = (
   }
 }
 
+const writeDatedCatalog = (
+  rows: unknown[], businessId: number, ownerId: string, source: "manual" | "excel", update: boolean,
+) => adminClient().rpc("perklyn_write_dated_catalog", {
+  p_rows: rows, p_business_id: businessId, p_owner_id: ownerId, p_source: source, p_update: update,
+})
+
 app.post(`${prefix}/billing/catalog`, async (c) => {
   const actor = await businessOperationActor(c)
   if (!actor) return c.json({ error: "Unauthorized" }, 401)
@@ -3141,10 +3162,8 @@ app.post(`${prefix}/billing/catalog`, async (c) => {
   if (!(await ownedBusiness(businessId, businessOwnerId, "billing")))
     return c.json({ error: billingAccessMessage }, 403)
   try {
-    const { data, error } = await adminClient()
-      .from("billing_catalog_items")
-      .insert(catalogRow(body, businessOwnerId, businessId, crypto.randomUUID()))
-      .select("*")
+    const row = catalogRow(body, businessOwnerId, businessId, crypto.randomUUID())
+    const { data, error } = await writeDatedCatalog([row], businessId, businessOwnerId, "manual", false)
       .single()
     if (error) throw error
     return c.json({ item: catalogResponse(data) }, 201)
@@ -3229,7 +3248,8 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
           businessId,
           crypto.randomUUID(),
         )
-        if (rowErrors.length === 0) validRows.push({ input, row })
+        const receiptDate = parseStockAddedDate(input?.stockAddedDate)
+        if (rowErrors.length === 0) validRows.push({ input, row: { ...row, stock_added_date: receiptDate } })
       } catch (error: any) {
         rowErrors.push(error?.message ?? "Invalid catalog item.")
       }
@@ -3245,18 +3265,12 @@ app.post(`${prefix}/billing/catalog/bulk`, async (c) => {
 
     const imported: any[] = []
     if (validRows.length > 0) {
-      const { data, error } = await adminClient()
-        .from("billing_catalog_items")
-        .insert(validRows.map((item) => item.row))
-        .select("*")
+      const { data, error } = await writeDatedCatalog(validRows.map((item) => item.row), businessId, businessOwnerId, "excel", false)
       if (!error) {
         imported.push(...(data ?? []).map(catalogResponse))
       } else {
         for (const item of validRows) {
-          const { data: inserted, error: insertError } = await adminClient()
-            .from("billing_catalog_items")
-            .insert(item.row)
-            .select("*")
+          const { data: inserted, error: insertError } = await writeDatedCatalog([item.row], businessId, businessOwnerId, "excel", false)
             .single()
           if (insertError) {
             errors.push({
@@ -3443,7 +3457,8 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
       if (itemId) seenIds.add(itemId)
       try {
         const row = catalogRow(input?.item ?? {}, businessOwnerId, businessId, itemId)
-        if (rowErrors.length === 0) validRows.push({ input, row })
+        const receiptDate = parseStockAddedDate(input?.stockAddedDate)
+        if (rowErrors.length === 0) validRows.push({ input, row: { ...row, stock_added_date: receiptDate } })
       } catch (error: any) {
         rowErrors.push(error?.message ?? "Invalid catalog item.")
       }
@@ -3457,24 +3472,12 @@ app.post(`${prefix}/billing/catalog/bulk-edit`, async (c) => {
 
     const updated: any[] = []
     if (validRows.length > 0) {
-      const { data, error } = await adminClient()
-        .from("billing_catalog_items")
-        .upsert(
-          validRows.map((item) => item.row),
-          { onConflict: "id" },
-        )
-        .select("*")
+      const { data, error } = await writeDatedCatalog(validRows.map((item) => item.row), businessId, businessOwnerId, "excel", true)
       if (!error) {
         updated.push(...(data ?? []).map(catalogResponse))
       } else {
         for (const item of validRows) {
-          const { data: saved, error: saveError } = await adminClient()
-            .from("billing_catalog_items")
-            .update(item.row)
-            .eq("id", item.row.id)
-            .eq("business_id", businessId)
-            .eq("owner_user_id", businessOwnerId)
-            .select("*")
+          const { data: saved, error: saveError } = await writeDatedCatalog([item.row], businessId, businessOwnerId, "excel", true)
             .single()
           if (saveError) {
             errors.push({
@@ -3515,12 +3518,7 @@ app.put(`${prefix}/billing/catalog/:id`, async (c) => {
     return c.json({ error: billingAccessMessage }, 403)
   try {
     const row = catalogRow(body, businessOwnerId, businessId, c.req.param("id"))
-    const { data, error } = await adminClient()
-      .from("billing_catalog_items")
-      .update(row)
-      .eq("id", c.req.param("id"))
-      .eq("business_id", businessId)
-      .select("*")
+    const { data, error } = await writeDatedCatalog([row], businessId, businessOwnerId, "manual", true)
       .single()
     if (error) throw error
     return c.json({ item: catalogResponse(data) })
@@ -4549,6 +4547,64 @@ app.get(`${prefix}/billing/insights/customers`, async (c) => {
     customers: [...grouped.values()].sort(
       (a, b) => b.productQuantity - a.productQuantity,
     ),
+  })
+})
+
+app.get(`${prefix}/billing/reports/stock-movement`, async (c) => {
+  const actor = await businessOperationActor(c)
+  if (!actor) return c.json({ error: "Unauthorized" }, 401)
+  const businessId = Number(c.req.query("businessId"))
+  if (actor.actorType !== "owner" || !(await ownedBusiness(businessId, actor.businessOwnerId, "billing")))
+    return c.json({ error: billingAccessMessage }, 403)
+  const bucket = c.req.query("bucket")
+  if (bucket !== "fast" && bucket !== "slow" && bucket !== "dead")
+    return c.json({ error: "Choose a stock movement report." }, 400)
+  const stock = c.req.query("stock")
+  const offset = Math.max(0, Math.min(1_000_000, Math.trunc(Number(c.req.query("offset")) || 0)))
+  const limit = Math.max(1, Math.min(100, Math.trunc(Number(c.req.query("limit")) || 50)))
+  let custom: Record<string, string> = {}
+  try {
+    const input = JSON.parse(c.req.query("custom") || "{}")
+    if (!input || Array.isArray(input) || typeof input !== "object" ||
+      Object.keys(input).length > 12 || Object.values(input).some((value) => typeof value !== "string"))
+      throw new Error("Invalid filter")
+    custom = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== "")) as Record<string, string>
+  } catch {
+    return c.json({ error: "Invalid custom stock filters." }, 400)
+  }
+  if (stock === "untracked") return c.json({ rows: [], count: 0, remaining: 0 })
+  const { data, error } = await adminClient().rpc("perklyn_stock_movement_snapshot", {
+    p_business_id: businessId,
+    p_owner_id: actor.businessOwnerId,
+    p_filters: {
+      query: cleanText(c.req.query("query"), 200),
+      brand: cleanText(c.req.query("brand"), 80),
+      design: cleanText(c.req.query("design"), 80),
+      size: cleanText(c.req.query("size"), 80),
+      category: cleanText(c.req.query("category"), 80),
+      custom,
+    },
+  })
+  if (error || !data) {
+    console.error("Stock movement snapshot failed", { code: error?.code })
+    return c.json({ error: "Unable to load stock movement. Try again." }, 503)
+  }
+  const rules = validStockMovementRules(data.rules) ? data.rules : defaultStockMovementRules
+  const rows = (data.products as { item: any; events: StockMovementEvent[] }[]).flatMap(({ item, events }) => {
+    const result = replayStockMovement(events, rules, data.today)
+    if (result.balance !== Number(item.stock_quantity)) {
+      console.error("Stock movement journal balance mismatch", { businessId, itemId: item.id })
+    }
+    return result.batches
+      .filter((batch) => batch.bucket === bucket &&
+        (stock !== "in" || batch.remaining > 0) && (stock !== "out" || batch.remaining === 0))
+      .map((batch) => ({ ...batch, item: catalogResponse(item) }))
+  })
+  rows.sort((a, b) => a.date.localeCompare(b.date) || a.id.length - b.id.length || a.id.localeCompare(b.id))
+  return c.json({
+    rows: rows.slice(offset, offset + limit),
+    count: rows.length,
+    remaining: rows.reduce((sum, row) => sum + Math.round(row.remaining * 1000), 0) / 1000,
   })
 })
 

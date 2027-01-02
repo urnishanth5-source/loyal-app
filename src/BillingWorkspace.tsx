@@ -27,6 +27,12 @@ import { createCustomSalesBuckets, salesDateWindow } from "./billing/salesDates"
 import { salesPaymentMethods, salesPaymentTotals } from "./billing/salesPaymentTotals"
 import { findActiveBarcodeItem } from "./billing/barcodeLookup"
 import { catalogStockTotal } from "./billing/catalogStockTotals"
+import StockMovementReport, { movementReportLabels } from "./billing/StockMovementReport"
+import {
+  defaultStockMovementRules,
+  validStockMovementRules,
+  type StockMovementBucket,
+} from "../supabase/functions/server/stock_movement_rules"
 import {
   buildCatalogRepeatDraft,
   createCatalogRepeatTemplate,
@@ -63,7 +69,14 @@ type Merchant = {
   name: string
 }
 type View = "checkout" | "catalog" | "sales" | "report" | "settings"
-type ReportView = "stock" | "sold"
+type ReportView = "stock" | "sold" | StockMovementBucket
+const movementViews = ["fast", "slow", "dead"] as const
+const movementRuleFields = [
+  ["Fast-moving days", "fastDays", 1, 3650, 1],
+  ["Minimum units sold for fast-moving", "fastMinimum", 0.001, 99999999999.999, 0.001],
+  ["Slow-moving days", "slowDays", 1, 3650, 1],
+  ["Dead-stock days", "deadDays", 1, 3650, 1],
+] as const
 type SoldReportItem = {
   id: string
   catalogItemId?: string
@@ -199,6 +212,7 @@ const emptySettings = (businessId: number, name: string): BillingSettings => ({
   creditNotePrefix: "CN",
   pointsPerRupee: 1,
   receiptFooter: "",
+  stockMovementRules: { ...defaultStockMovementRules },
   barcodeLabel: { ...defaultBarcodeLabelSettings, businessName: name },
   catalogCustomFields: [],
   catalogCustomOptions: {},
@@ -278,6 +292,9 @@ const normalizeBillingSettings = (
   ...fallback,
   ...value,
   receiptFooter: value.receiptFooter ?? fallback.receiptFooter ?? "",
+  stockMovementRules: validStockMovementRules(value.stockMovementRules)
+    ? value.stockMovementRules
+    : fallback.stockMovementRules,
   barcodeLabel: normalizeBarcodeLabelSettings({
     ...fallback.barcodeLabel,
     ...(value.barcodeLabel ?? {}),
@@ -1292,6 +1309,10 @@ export default function BillingWorkspace({
   const saveSettings = async (event: FormEvent) => {
     event.preventDefault()
     if (!settingsReady || busy) return
+    if (!validStockMovementRules(settingsDraft.stockMovementRules)) {
+      setMessage("Stock movement days must increase from Fast to Slow to Dead. Enter a positive fast sales quantity.")
+      return
+    }
     setBusy(true)
     setMessage("")
     try {
@@ -1328,6 +1349,10 @@ export default function BillingWorkspace({
   const addCustomCatalogField = () => {
     const field = newCustomField.trim().slice(0, 40)
     if (!field) return
+    if (field.toLowerCase() === "stock added date") {
+      setMessage("Stock Added Date is reserved for Excel stock movement tracking.")
+      return
+    }
     if (settingsDraft.catalogCustomFields.length >= 12) {
       setMessage("You can add up to 12 custom catalog fields.")
       return
@@ -3391,6 +3416,7 @@ export default function BillingWorkspace({
                       {catalogImportRows.slice(0, 5).map((row) => (
                         <li key={row.sourceRow}>
                           <span>{row.item.name}</span>
+                          {row.stockAddedDate && <small>Stock added {row.stockAddedDate}</small>}
                           <b>{formatInr(row.item.pricePaise)}</b>
                         </li>
                       ))}
@@ -4724,8 +4750,18 @@ export default function BillingWorkspace({
                 >
                   Sold
                 </WorkspaceButton>
+                {movementViews.map((bucket) => (
+                  <WorkspaceButton key={bucket} secondary active={reportView === bucket}
+                    onClick={() => setReportView(bucket)}>
+                    {movementReportLabels[bucket]}
+                  </WorkspaceButton>
+                ))}
               </div>
             </section>
+            {reportView !== "stock" && reportView !== "sold" && (
+              <StockMovementReport key={merchant.id} businessId={merchant.id} bucket={reportView}
+                request={apiRequest} catalog={catalog} settings={settings ?? settingsDraft} />
+            )}
             {reportView === "stock" && (
               <section className="billing-panel">
                 <div className="billing-section-head">
@@ -5256,6 +5292,25 @@ export default function BillingWorkspace({
                 /500 characters
               </small>
             </label>
+            <fieldset className="grid gap-3 rounded-xl border border-current/20 p-4">
+              <legend className="px-2 font-bold">Stock movement reports</legend>
+              <p className="text-sm">
+                Days are counted from when each stock batch was added. Fast-moving stock must meet the sales quantity within its day limit. Excel additions need a Stock Added Date.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {movementRuleFields.map(([label, field, min, max, step]) => (
+                  <label key={field}>
+                    {label}
+                    <input className="field min-h-11" type="number" required min={min} max={max}
+                      step={step} value={settingsDraft.stockMovementRules[field] || ""}
+                      onChange={(event) => setSettingsDraft((current) => ({
+                        ...current,
+                        stockMovementRules: { ...current.stockMovementRules, [field]: Number(event.target.value) },
+                      }))} />
+                  </label>
+                ))}
+              </div>
+            </fieldset>
             <section className="billing-barcode-settings">
               <div className="billing-barcode-settings-head">
                 <div>

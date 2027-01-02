@@ -8,6 +8,31 @@ import {
 } from "./catalogExcel"
 
 describe("catalog Excel import", () => {
+  it("tracks only explicitly dated Excel rows and reports invalid dates per row", () => {
+    const product = { Name: "Shirt", "HSN/SAC": "6205", MRP: 500, "GST %": 5, Stock: 10 }
+    const result = catalogRowsFromRecords([
+      product,
+      { ...product, "Stock Added Date": "2025-01-02", "Custom: Stock Added Date": "Not a custom field" },
+      { ...product, "Stock Added Date": "2025-02-30" },
+      { ...product, "Stock Added Date": "9999-01-01" },
+    ], [])
+    expect(result.rows.map((row) => row.stockAddedDate)).toEqual([undefined, "2025-01-02"])
+    expect(result.rows[1].item.customValues).toEqual({})
+    expect(result.errors.map(({ sourceRow }) => sourceRow)).toEqual([4, 5])
+  })
+
+  it("reads actual Excel date cells without relying on the displayed date format", async () => {
+    const workbook = new Workbook()
+    const sheet = workbook.addWorksheet("Products")
+    sheet.addRow(["Name", "HSN/SAC", "MRP", "GST %", "Stock Added Date"])
+    sheet.addRow(["Shirt", "6205", 500, 5, new Date("2025-01-02T00:00:00Z")])
+    sheet.getCell("E2").numFmt = "dd/mm/yyyy"
+    const buffer = await workbook.xlsx.writeBuffer()
+    const result = await parseCatalogWorkbook(buffer as ArrayBuffer, [])
+    expect(result.errors).toEqual([])
+    expect(result.rows[0].stockAddedDate).toBe("2025-01-02")
+  })
+
   it("supports up to 10,000 rows per workbook", () => {
     expect(MAX_CATALOG_IMPORT_ROWS).toBe(10000)
   })

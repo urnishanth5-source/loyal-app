@@ -1,5 +1,6 @@
 import { Workbook } from "exceljs"
 import type { CatalogItem, GstRateBps } from "./types"
+import { parseStockAddedDate } from "../../supabase/functions/server/stock_movement_rules"
 
 export const MAX_CATALOG_IMPORT_ROWS = 10000
 
@@ -7,6 +8,7 @@ export type CatalogImportRow = {
   sourceRow: number
   source: Record<string, unknown>
   itemId?: string
+  stockAddedDate?: string
   item: Omit<CatalogItem, "id" | "businessId">
 }
 
@@ -29,6 +31,7 @@ const baseHeaders = [
   "Size",
   "Category",
   "Stock",
+  "Stock Added Date",
   "HSN/SAC",
   "Unit",
   "SKU",
@@ -48,6 +51,7 @@ const uniqueCustomFields = (items: CatalogItem[], customFields: string[]) =>
     .filter(
       (field, index, fields) =>
         Boolean(field) &&
+        field.toLowerCase() !== "stock added date" &&
         fields.findIndex(
           (candidate) => candidate.toLowerCase() === field.toLowerCase(),
         ) === index,
@@ -148,6 +152,7 @@ export function catalogRowsFromRecords(
     const rowCustomFields = [...customFields, ...discoveredCustomFields]
       .filter(
         (customField, fieldIndex, fields) =>
+          customField.toLowerCase() !== "stock added date" &&
           fields.findIndex(
             (candidate) =>
               candidate.toLowerCase() === customField.toLowerCase(),
@@ -172,6 +177,15 @@ export function catalogRowsFromRecords(
     const rawDiscount =
       discountType === "none" ? 0 : numberValue(field(record, "Discount Value"))
     const rowErrors: string[] = []
+    let stockAddedDate: string | null = null
+    try {
+      const input = field(record, "Stock Added Date")
+      stockAddedDate = parseStockAddedDate(input instanceof Date && Number.isFinite(input.getTime())
+        ? input.toISOString().slice(0, 10)
+        : input)
+    } catch (error) {
+      rowErrors.push(error instanceof Error ? error.message : "Invalid Stock Added Date.")
+    }
 
     if (!name) rowErrors.push("Name is required.")
     if (!hsnSac) rowErrors.push("HSN/SAC is required.")
@@ -214,6 +228,7 @@ export function catalogRowsFromRecords(
       sourceRow,
       source,
       itemId: text(field(record, "Item ID")),
+      ...(stockAddedDate ? { stockAddedDate } : {}),
       item: {
         itemType,
         name,
@@ -291,7 +306,10 @@ export async function parseCatalogWorkbook(
       headers
         .map((header, index) => {
           const cell = row.getCell(index + 1)
-          return [header, workbookCellValue(cell.value, cell.text)] as const
+          const value = header.toLowerCase() === "stock added date" && cell.value instanceof Date
+            ? cell.value.toISOString().slice(0, 10)
+            : workbookCellValue(cell.value, cell.text)
+          return [header, value] as const
         })
         .filter(([header]) => Boolean(header)),
     )
@@ -353,6 +371,7 @@ export async function downloadCatalogTemplate(customFields: string[]) {
       "Leave blank when stock is not tracked; negative balances are allowed",
     ],
     ["Barcode", "Format this Excel column as Text to preserve leading zeros"],
+    ["Stock Added Date", "Optional YYYY-MM-DD. Only dated stock additions enter the stock movement reports."],
     ["Maximum rows", "10,000 products per import"],
   ]
   const instructionSheet = workbook.addWorksheet("Instructions")
@@ -495,6 +514,7 @@ export async function downloadCatalogEditWorkbook(
     ["Edit values only in the Products sheet, then import this same file."],
     ["Do not edit, remove, or reuse Item ID values."],
     ["Deleting a row does not delete that catalog item."],
+    ["Stock Added Date", "Enter YYYY-MM-DD only for a stock increase you want to track. Leave other rows blank."],
     ["Keep the header names unchanged."],
     ["Maximum rows", "10,000 items per import"],
   ].forEach((row) => instructions.addRow(row))
